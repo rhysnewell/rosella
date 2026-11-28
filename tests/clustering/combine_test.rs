@@ -57,7 +57,7 @@ fn partitioning(clusters: &[&[usize]]) -> Partitioning {
 }
 
 fn combine(arms: &[Partitioning], judge: &Judge) -> Partitioning {
-    ladder::combine(arms, &vec![0; arms.len()], judge).partitioning
+    ladder::combine(arms, &vec![0; arms.len()], judge)
 }
 
 fn bins(held: &Partitioning) -> Vec<Vec<usize>> {
@@ -340,7 +340,7 @@ fn offered_wider(voters: &[usize]) -> Vec<Vec<usize>> {
     };
     let clean = || partitioning(&[&[0, 1, 2, 3, 4]]);
     let arms = vec![clean(), clean(), partitioning(&[&[0, 1, 2, 3, 4, 5]])];
-    bins(&ladder::combine(&arms, voters, &judge).partitioning)
+    bins(&ladder::combine(&arms, voters, &judge))
 }
 
 #[test]
@@ -379,7 +379,7 @@ fn voted(full: &[usize]) -> Vec<Vec<usize>> {
             false => partitioning(&[&[0, 1, 2, 3, 4], &[5]]),
         })
         .collect::<Vec<_>>();
-    bins(&ladder::combine(&arms, &[0, 1, 2], &judge).partitioning)
+    bins(&ladder::combine(&arms, &[0, 1, 2], &judge))
 }
 
 #[test]
@@ -404,7 +404,7 @@ fn a_vote_that_evicts_the_whole_winner_still_ends() {
             depth: &plain.features(),
             markers: &plain.markers,
         };
-        let held = ladder::combine(&arms, &[0, 1, 2, 3, 4], &judge).partitioning;
+        let held = ladder::combine(&arms, &[0, 1, 2, 3, 4], &judge);
         let _ = sent.send(bins(&held));
     });
     let found = received
@@ -457,7 +457,7 @@ fn split_by(piece_depth: f64, shredded: bool) -> Vec<Vec<usize>> {
         false => partitioning(&[&host, &[9], &piece]),
     };
     let arms = vec![partitioning(&[&whole]), apart(), apart()];
-    bins(&ladder::combine(&arms, &[0, 1, 2], &judge).partitioning)
+    bins(&ladder::combine(&arms, &[0, 1, 2], &judge))
 }
 
 #[test]
@@ -500,7 +500,7 @@ fn cut(voters: &[usize]) -> Vec<Vec<usize>> {
     let fused = (0..10).collect::<Vec<_>>();
     let apart = || partitioning(&[&[6, 7, 8, 9]]);
     let arms = vec![partitioning(&[&fused]), apart(), apart()];
-    bins(&ladder::combine(&arms, voters, &judge).partitioning)
+    bins(&ladder::combine(&arms, voters, &judge))
 }
 
 #[test]
@@ -560,7 +560,7 @@ fn a_vote_never_takes_a_winner_out_of_the_counted_tier() {
         theirs(),
     ];
     assert_eq!(
-        bins(&ladder::combine(&arms, &[0, 1, 2], &judge).partitioning),
+        bins(&ladder::combine(&arms, &[0, 1, 2], &judge)),
         vec![vec![0, 1, 2, 3, 4, 5], vec![6, 7]],
         "two binners put contig 5 in another bin, but without it the winner reads 80"
     );
@@ -656,7 +656,7 @@ fn eukaryote(claimed: bool) -> Vec<Vec<usize>> {
         arms.push(partitioning(&[&[4, 5], &[6, 7, 8]]));
         voters.push(0);
     }
-    bins(&ladder::combine(&arms, &voters, &judge).partitioning)
+    bins(&ladder::combine(&arms, &voters, &judge))
 }
 
 #[test]
@@ -727,7 +727,7 @@ fn the_runs_own_failing_bins_go_ahead_of_another_binners() {
             partitioning(&[&[0, 1, 2, 3]]),
         ]
     };
-    let taken = |voters: &[usize]| bins(&ladder::combine(&arms(), voters, &judge).partitioning);
+    let taken = |voters: &[usize]| bins(&ladder::combine(&arms(), voters, &judge));
     assert_eq!(
         taken(&[0, 1]),
         vec![vec![0, 1], vec![2, 3]],

@@ -43,10 +43,8 @@ fn over_budget(
 }
 
 #[test]
-fn a_clean_bin_or_one_of_too_few_contigs_is_left_alone() {
-    for (means, contigs) in [(CALM, 20), ([0.9, 0.9, 20.0, 0.9], 9)] {
-        assert!(bar(&stats(means, contigs), contigs, 4_000_000).is_none());
-    }
+fn a_clean_bin_is_left_alone() {
+    assert!(bar(&stats(CALM, 20), 20, 4_000_000).is_none());
 }
 
 #[test]

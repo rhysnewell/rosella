@@ -9,15 +9,15 @@ fn a_remembered_directory_is_kept_in_the_active_environment_and_the_variable_win
         std::env::remove_var("ROSELLA_DATA_DIR");
         std::env::set_var("CONDA_PREFIX", environment.path());
     }
-    assert_eq!(remembered(), None);
+    assert_eq!(remembered().unwrap(), None);
     remember(data.path()).unwrap();
     assert!(environment.path().join("etc/rosella/data_dir").exists());
     assert_eq!(
-        remembered(),
+        remembered().unwrap(),
         Some(std::fs::canonicalize(data.path()).unwrap())
     );
     unsafe {
         std::env::set_var("ROSELLA_DATA_DIR", "/elsewhere");
     }
-    assert_eq!(remembered(), Some("/elsewhere".into()));
+    assert_eq!(remembered().unwrap(), Some("/elsewhere".into()));
 }

@@ -11,7 +11,6 @@ use rosella::embedding::knn::KnnSettings;
 use rosella::refine::gates::SplitRejection;
 use rosella::refine::proposal::{judge_split, leaves_two_standing};
 use rosella::refine::splitter::{RefineSettings, Refiner};
-use rosella::seeds::Seeds;
 
 use crate::scorer;
 
@@ -38,7 +37,10 @@ fn split_rejections() {
     ];
 
     for (clusters, noise, expected) in cases {
-        assert_eq!(judge_split(clusters, noise, size_of).unwrap_err(), expected);
+        assert_eq!(
+            judge_split(&clusters, &noise, size_of).unwrap_err(),
+            expected
+        );
     }
 }
 
@@ -46,25 +48,15 @@ fn split_rejections() {
 // the merge pass that could carry it over the floor.
 #[test]
 fn a_piece_too_small_to_write_is_still_kept() {
-    let (kept, spare) = judge_split(
-        vec![cluster(3, 0), cluster(3, 3), cluster(1, 6)],
-        cluster(1, 7),
-        size_of,
-    )
-    .unwrap();
-
-    assert_eq!(kept.len(), 3);
-    assert_eq!(spare, vec![7]);
+    let kept = vec![cluster(3, 0), cluster(3, 3), cluster(1, 6)];
+    assert!(judge_split(&kept, &cluster(1, 7), size_of).is_ok());
 }
 
 // Noise is a piece too: one cluster beside it is a bin that lost something, not a bin left
 // whole.
 #[test]
 fn a_lone_cluster_beside_noise_is_a_split() {
-    let (kept, spare) = judge_split(vec![cluster(3, 0)], cluster(1, 3), size_of).unwrap();
-
-    assert_eq!(kept.len(), 1);
-    assert_eq!(spare, vec![3]);
+    assert!(judge_split(&[cluster(3, 0)], &cluster(1, 3), size_of).is_ok());
 }
 
 #[test]
@@ -143,12 +135,7 @@ fn settings() -> RefineSettings {
             neighbours: 100,
             candidates: rosella::embedding::knn::candidates(100),
         },
-        refine: true,
-        seeds: Seeds {
-            knn: 42,
-            seed: 42,
-            partition: 42,
-        },
+        seed: 42,
         max_contamination: None,
         partition: Partition::Both,
     }

@@ -236,11 +236,7 @@ fn two_writers_on_one_entry_leave_one_whole_file() {
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
 }
 
-#[test]
-fn a_hit_comes_back_from_the_cache_with_where_it_sits() {
-    let home = tempfile::tempdir().unwrap();
-    let path = home.path().join("markers.0123456789abcdef.tsv");
-    let set = MarkerSet::parse_with("model_name\tsets\nalpha\tbac\n", None);
+fn one_hit(path: &Path, set: &MarkerSet) -> Hit {
     let hit = Hit {
         marker: 0,
         partial: true,
@@ -267,9 +263,32 @@ fn a_hit_comes_back_from_the_cache_with_where_it_sits() {
         shapes: vec![Shape::default()],
         checkm: vec![Vec::new()],
     };
-    write(&path, "key", &set, &rows).unwrap();
+    write(path, "key", set, &rows).unwrap();
+    hit
+}
+
+#[test]
+fn a_hit_comes_back_from_the_cache_with_where_it_sits() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("markers.0123456789abcdef.tsv");
+    let set = MarkerSet::parse_with("model_name\tsets\nalpha\tbac\n", None);
+    let hit = one_hit(&path, &set);
 
     assert_eq!(read(&path, &set).unwrap().hits, vec![vec![hit]]);
+}
+
+// A dropped hit would read as a less complete bin, so an entry with one is annotated again.
+#[test]
+fn an_entry_holding_a_marker_the_set_lacks_is_not_read() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("markers.0123456789abcdef.tsv");
+    one_hit(
+        &path,
+        &MarkerSet::parse_with("model_name\tsets\nalpha\tbac\n", None),
+    );
+    let other = MarkerSet::parse_with("model_name\tsets\nbeta\tbac\n", None);
+
+    assert!(read(&path, &other).is_err());
 }
 
 #[test]
