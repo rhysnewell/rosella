@@ -72,7 +72,7 @@ impl RecoverEngine {
             Some(learned) => {
                 let _gpu = crate::learned::gemm::gpu(self.settings.gpu);
                 let _timer = crate::timing::scope("learned_embed");
-                learned.embed(names, composition.view(), coverage.view())?
+                learned.embed(composition.view(), coverage.view())
             }
             None => composition,
         };
