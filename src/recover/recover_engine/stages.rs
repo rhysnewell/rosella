@@ -8,8 +8,7 @@ use crate::clustering::clusterer::Partitioning;
 use crate::embedding::Graph;
 use crate::embedding::knn::KnnGraph;
 use crate::quality::Scorer;
-use crate::recover::coherence::Coherence;
-use crate::recover::fold::Role;
+
 use crate::recover::recover_engine::RecoverEngine;
 use crate::recover::strains::{Depths, split_strains};
 use crate::refine::dissolve::{PoolSearcher, PoolView, RoundParams};
@@ -17,23 +16,18 @@ use crate::refine::finished::Finished;
 use crate::refine::splitter::{RefineSettings, Refined, Refiner};
 
 impl RecoverEngine {
-    pub(super) fn refine_clusters(
-        &self,
-        partitioning: Partitioning,
-        assembly: &Graph,
-        induced: &KnnGraph,
-    ) -> Refined {
+    fn split_bins(&self, partitioning: Partitioning, assembly: &Graph) -> Refined {
         let settings = &self.settings;
         let refine = RefineSettings {
             piece: settings.bars.piece(),
             max_bin_size: settings.lengths.max_bin,
             knn: settings.knn,
-            refine: settings.cycle.refine,
-            seeds: settings.seeds,
-            max_contamination: settings.split_contamination,
+            seed: settings.seed,
+            max_contamination: self.given.as_ref().and_then(|given| given.budget),
             partition: settings.partition,
         };
-        let mut refined = Refiner::new(
+        let contamination = self.given.as_ref().map(|given| given.contamination.clone());
+        Refiner::new(
             self.features(),
             refine,
             partitioning.cluster_map,
@@ -41,20 +35,28 @@ impl RecoverEngine {
             assembly,
             &self.quality,
         )
-        .with_contamination(
-            self.given
-                .as_ref()
-                .map(|given| given.contamination.clone())
-                .unwrap_or_default(),
-        )
-        .run();
-        self.trace_bins("stage3_split", &refined.bins);
+        .with_contamination(contamination.unwrap_or_default())
+        .run()
+    }
+
+    pub(super) fn refine_clusters(
+        &self,
+        partitioning: Partitioning,
+        assembly: &Graph,
+        induced: &KnnGraph,
+    ) -> Refined {
+        let mut refined = match self.settings.cycle.refine {
+            true => self.split_bins(partitioning, assembly),
+            false => Refined {
+                bins: partitioning.cluster_map,
+                unbinned: partitioning.outliers,
+                splits: 0,
+            },
+        };
         self.split_strains(&mut refined);
 
         let finished = self.dissolve_stage(&mut refined, induced);
-        self.trace_bins("stage4_dissolved", &refined.bins);
         self.shed_stage(&mut refined, finished);
-        self.trace_bins("stage5_shed", &refined.bins);
 
         for contigs in refined.bins.values_mut() {
             contigs.sort_unstable();
@@ -65,13 +67,11 @@ impl RecoverEngine {
     fn split_strains(&self, refined: &mut Refined) {
         let lengths = &self.tables.coverage.contig_lengths;
         let depths = self.tables.coverage.table.slice(s![.., ..;2]);
-        let hosts = refined
+        let scored = refined
             .bins
             .values()
-            .filter(|members| Role::of(self.quality.score(members), false) == Role::Host)
-            .map(Vec::as_slice)
-            .collect::<Vec<_>>();
-        let Some(coherence) = Coherence::of(&hosts, depths, lengths) else {
+            .map(|members| (members.as_slice(), self.quality.score(members)));
+        let Some(coherence) = self.host_coherence(scored) else {
             return;
         };
         let depths = Depths {

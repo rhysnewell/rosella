@@ -33,10 +33,7 @@ impl Names {
     }
 
     pub(super) fn name(&self, id: u16) -> &str {
-        self.held
-            .get(id as usize)
-            .map(String::as_str)
-            .unwrap_or_default()
+        &self.held[usize::from(id)]
     }
 
     pub(super) fn len(&self) -> usize {

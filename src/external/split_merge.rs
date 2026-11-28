@@ -68,7 +68,7 @@ pub fn merge(paths: &[&Path], out: &Path, threads: usize, secondaries: usize) ->
             }
             group.extend(held.into_iter().map(|record| (part, record)));
         }
-        for record in resolve(group, secondaries) {
+        for record in resolve(group, secondaries)? {
             writer.write_alignment_record(&header, &record)?;
         }
     }
@@ -79,59 +79,68 @@ pub fn merge(paths: &[&Path], out: &Path, threads: usize, secondaries: usize) ->
     Ok(())
 }
 
-fn resolve(group: Vec<(usize, RecordBuf)>, secondaries: usize) -> Vec<RecordBuf> {
+fn resolve(group: Vec<(usize, RecordBuf)>, secondaries: usize) -> Result<Vec<RecordBuf>> {
     let (last, first): (Vec<_>, Vec<_>) = group
         .into_iter()
         .partition(|(_, record)| record.flags().is_last_segment());
-    let mut kept = settle(first, secondaries);
-    kept.extend(settle(last, secondaries));
-    kept
+    let mut kept = settle(first, secondaries)?;
+    kept.extend(settle(last, secondaries)?);
+    Ok(kept)
 }
 
 // A supplementary record is a piece of its own part's primary, so it is kept only beside that
 // primary and never stands for the read.
-fn settle(mate: Vec<(usize, RecordBuf)>, secondaries: usize) -> Vec<RecordBuf> {
+fn settle(mate: Vec<(usize, RecordBuf)>, secondaries: usize) -> Result<Vec<RecordBuf>> {
     let (unmapped, placed): (Vec<_>, Vec<_>) = mate
         .into_iter()
         .partition(|(_, record)| record.flags().is_unmapped());
-    let (pieces, mut mapped): (Vec<_>, Vec<_>) = placed
+    let (pieces, mapped): (Vec<_>, Vec<_>) = placed
         .into_iter()
         .partition(|(_, record)| record.flags().is_supplementary());
-    let Some(best) = mapped.iter().map(|(_, record)| score(record)).max() else {
-        return unmapped
+    let mut mapped = mapped
+        .into_iter()
+        .map(|(part, record)| Ok((part, score(&record)?, record)))
+        .collect::<Result<Vec<_>>>()?;
+    let Some(best) = mapped.iter().map(|(_, score, _)| *score).max() else {
+        return Ok(unmapped
             .into_iter()
             .take(1)
             .map(|(_, record)| record)
-            .collect();
+            .collect());
     };
     let at = mapped
         .iter()
-        .position(|(_, record)| !record.flags().is_secondary() && score(record) == best)
-        .or_else(|| mapped.iter().position(|(_, record)| score(record) == best))
+        .position(|(_, score, record)| !record.flags().is_secondary() && *score == best)
+        .or_else(|| mapped.iter().position(|(_, score, _)| *score == best))
         .expect("the best score belongs to a mapped record");
-    let (home, mut primary) = mapped.remove(at);
+    let (home, _, mut primary) = mapped.remove(at);
     primary.flags_mut().remove(Flags::SECONDARY);
-    mapped.retain(|(_, record)| score(record) * 100 >= best * SECONDARY_SHARE);
-    mapped.sort_by_key(|(_, record)| std::cmp::Reverse(score(record)));
-    std::iter::once(primary)
+    mapped.retain(|(_, score, _)| score * 100 >= best * SECONDARY_SHARE);
+    mapped.sort_by_key(|(_, score, _)| std::cmp::Reverse(*score));
+    Ok(std::iter::once(primary)
         .chain(
             pieces
                 .into_iter()
                 .filter(|(part, _)| *part == home)
                 .map(|(_, record)| record),
         )
-        .chain(mapped.into_iter().take(secondaries).map(|(_, mut record)| {
-            record.flags_mut().insert(Flags::SECONDARY);
-            record.data_mut().remove(&Tag::OTHER_ALIGNMENTS);
-            record
-        }))
-        .collect()
+        .chain(
+            mapped
+                .into_iter()
+                .take(secondaries)
+                .map(|(_, _, mut record)| {
+                    record.flags_mut().insert(Flags::SECONDARY);
+                    record.data_mut().remove(&Tag::OTHER_ALIGNMENTS);
+                    record
+                }),
+        )
+        .collect())
 }
 
-fn score(record: &RecordBuf) -> i64 {
+fn score(record: &RecordBuf) -> Result<i64> {
     record
         .data()
         .get(&Tag::ALIGNMENT_SCORE)
         .and_then(Value::as_int)
-        .unwrap_or(0)
+        .context("an alignment carries no AS score to rank a read's hits by")
 }

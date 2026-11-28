@@ -51,17 +51,13 @@ impl RecoverEngine {
             .filter(|at| !binned.contains(at))
             .copied()
             .collect::<BTreeSet<_>>();
-        let contested = Partitioning {
+        Partitioning {
             cluster_map,
             outliers: outliers.into_iter().collect(),
             score: None,
             arm: passes[kept].arm,
             seed: passes[kept].seed,
-        };
-        if let Some(report) = &self.stages {
-            report.contest("passes", passes, &contested, contigs);
         }
-        contested
     }
 }
 

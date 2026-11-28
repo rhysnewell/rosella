@@ -60,7 +60,10 @@ impl Model {
 }
 
 pub fn gathering(hmm: &Path) -> Result<Bars> {
-    let text = std::fs::read_to_string(hmm)?;
+    Ok(bars_in(&std::fs::read_to_string(hmm)?, true))
+}
+
+pub(crate) fn bars_in(text: &str, relax_to_noise: bool) -> Bars {
     let mut bars = Bars::new();
     let mut model = Model::default();
     for line in text.lines() {
@@ -69,14 +72,14 @@ pub fn gathering(hmm: &Path) -> Result<Bars> {
             model.name = Some(rest.trim().to_string());
         } else if let Some(rest) = line.strip_prefix("GA") {
             model.gathering = cutoffs(rest);
-        } else if let Some(rest) = line.strip_prefix("NC") {
+        } else if let Some(rest) = line.strip_prefix("NC").filter(|_| relax_to_noise) {
             model.noise = cutoffs(rest);
         } else if line.starts_with("//") {
             model.flush(&mut bars);
         }
     }
     model.flush(&mut bars);
-    Ok(bars)
+    bars
 }
 
 // One search serves both readings, so its reporting floor has to sit under the lowest score

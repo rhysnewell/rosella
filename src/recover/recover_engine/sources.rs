@@ -6,6 +6,8 @@ use anyhow::Result;
 
 use super::RecoverEngine;
 use super::offered::PARTITION;
+use crate::refine::owners::{heir, top};
+use crate::rows::bases;
 
 pub const SOURCES_FILE: &str = "bin_sources.tsv";
 pub const ENSEMBLE_FILE: &str = "ensemble_info.tsv";
@@ -31,7 +33,7 @@ impl RecoverEngine {
                 let bases = set
                     .bins
                     .iter()
-                    .map(|(_, contigs)| contigs.iter().map(|contig| lengths[*contig]).sum())
+                    .map(|(_, contigs)| bases(lengths, contigs))
                     .collect::<Vec<usize>>();
                 (owner, bases)
             })
@@ -46,30 +48,26 @@ impl RecoverEngine {
         writeln!(sink, "bin\tcontigs\tbp\torigin\torigin_jaccard{columns}")?;
         let mut credit = HashMap::<&str, (usize, usize)>::new();
         for (name, contigs) in labelled {
-            let bp = contigs.iter().map(|contig| lengths[*contig]).sum::<usize>();
+            let bp = bases(lengths, contigs);
             let matches = owners
                 .iter()
-                .map(|(owner, bases)| {
-                    let mut shared = HashMap::<u32, usize>::new();
-                    for contig in contigs {
-                        if owner[*contig] != u32::MAX {
-                            *shared.entry(owner[*contig]).or_default() += lengths[*contig];
-                        }
-                    }
-                    shared
-                        .into_iter()
-                        .max_by_key(|(bin, held)| (*held, std::cmp::Reverse(*bin)))
-                        .map(|(bin, held)| Match {
-                            bin: bin as usize,
-                            jaccard: held as f64 / (bp + bases[bin as usize] - held) as f64,
-                        })
+                .map(|(owner, sizes)| {
+                    let bin_of = |contig: usize| {
+                        (owner[contig] != u32::MAX).then_some(owner[contig] as usize)
+                    };
+                    heir(contigs, bin_of, |contig| lengths[contig]).map(|(bin, held)| Match {
+                        bin,
+                        jaccard: held as f64 / (bp + sizes[bin] - held) as f64,
+                    })
                 })
                 .collect::<Vec<_>>();
-            let best = matches
-                .iter()
-                .enumerate()
-                .filter_map(|(set, found)| Some((set, found.as_ref()?.jaccard)))
-                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+            let best = top(
+                matches
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(set, found)| Some((set, found.as_ref()?.jaccard))),
+                f64::total_cmp,
+            );
             let (origin, jaccard) = match best {
                 Some((set, jaccard)) if jaccard > 0.5 => {
                     (self.candidates[set].name.as_str(), jaccard)
@@ -113,7 +111,7 @@ impl RecoverEngine {
             let offered = set
                 .bins
                 .iter()
-                .flat_map(|(_, contigs)| contigs.iter().map(|contig| lengths[*contig]))
+                .map(|(_, contigs)| bases(lengths, contigs))
                 .sum::<usize>();
             let (bins, bp) = credit.get(set.name.as_str()).copied().unwrap_or_default();
             writeln!(

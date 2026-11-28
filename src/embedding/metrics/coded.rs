@@ -21,14 +21,14 @@ impl Coded {
     pub(super) fn of(tnf: &[f32], width: usize) -> Self {
         // Higham's bound on a recursive f32 dot of `width` terms, with room for the f64 sums here.
         let unit = (width as f64) * f64::from(f32::EPSILON) / 2.0;
-        let rows = tnf.len().checked_div(width).unwrap_or(0);
+        let rows = tnf.len() / width;
         let mut coded = Self {
             width,
             codes: Vec::with_capacity(tnf.len()),
             rows: Vec::with_capacity(rows),
             rounding: unit / (1.0 - unit) + 1e-9,
         };
-        for row in tnf.chunks_exact(width.max(1)).take(rows) {
+        for row in tnf.chunks_exact(width) {
             coded.push(row);
         }
         coded

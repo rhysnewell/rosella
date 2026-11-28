@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::embedding::features::ContigFeatures;
 use crate::quality::{Quality, Scorer};
-use crate::refine::owners::owners;
+use crate::refine::owners::{bases_by_owner, owners};
 use crate::refine::ranking::{remaining, remaining_in};
 use crate::refine::rung::{Rung, Verdict, verdict};
 
@@ -37,10 +37,6 @@ impl<'a> Pot<'a> {
         self.features.length(contig)
     }
 
-    pub fn bases(&self, contigs: &[usize]) -> usize {
-        self.features.bin_size(contigs)
-    }
-
     pub fn quality_of(&self, contigs: &[usize]) -> Quality {
         self.quality.score(contigs)
     }
@@ -54,17 +50,15 @@ impl<'a> Pot<'a> {
     }
 
     pub fn verdict(&self, contigs: &[usize], quality: Quality, rung: Rung) -> Verdict {
-        verdict(self.bases(contigs), quality, rung)
+        verdict(self.features.bin_size(contigs), quality, rung)
     }
 
     pub fn origins(&self, contigs: &[usize]) -> Vec<(usize, usize)> {
-        let mut taken: HashMap<usize, usize> = HashMap::new();
-        for contig in contigs {
-            if let Some(bin) = self.origin.get(contig) {
-                *taken.entry(*bin).or_default() += self.features.length(*contig);
-            }
-        }
-        let mut taken = taken.into_iter().collect::<Vec<_>>();
+        let owner = |contig| self.origin.get(&contig).copied();
+        let length = |contig| self.features.length(contig);
+        let mut taken = bases_by_owner(contigs, owner, length)
+            .into_iter()
+            .collect::<Vec<_>>();
         taken.sort_unstable();
         taken
     }
@@ -105,7 +99,12 @@ impl<'a> Pot<'a> {
         let [bin] = standing else {
             return true;
         };
-        if self.bases(&bin.contigs).saturating_sub(bin.taken) < self.floor {
+        if self
+            .features
+            .bin_size(&bin.contigs)
+            .saturating_sub(bin.taken)
+            < self.floor
+        {
             return true;
         }
         let doubled = bin.held.contamination;

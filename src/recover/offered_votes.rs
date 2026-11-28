@@ -49,10 +49,14 @@ pub fn ballots(
                 .copied()
                 .filter(|contig| lengths[*contig] >= cutoff)
                 .collect::<Vec<_>>();
-            let Some((bin, held)) = heir(&long, bin_of, |contig| lengths[contig]) else {
+            let Some((bin, held)) = heir(
+                &long,
+                |contig| bin_of.get(&contig).copied(),
+                |contig| lengths[contig],
+            ) else {
                 continue;
             };
-            if 2 * held <= long.iter().map(|contig| lengths[*contig]).sum::<usize>() {
+            if 2 * held <= crate::rows::bases(lengths, &long) {
                 continue;
             }
             for at in at {

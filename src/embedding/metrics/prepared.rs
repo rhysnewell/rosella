@@ -300,21 +300,18 @@ impl PreparedAggregate {
         let (indices, dists) = match nearest(self.rows(base), asked, &selves, coverage, k) {
             Ok(found) => found?,
             Err(error) => {
-                static FAILED: std::sync::atomic::AtomicBool =
-                    std::sync::atomic::AtomicBool::new(false);
-                match crate::progress::first(&FAILED) {
-                    true => {
-                        log::warn!("GPU: neighbour search failed ({error:#}), searching on the CPU")
-                    }
-                    false => log::debug!("GPU: neighbour search failed again ({error:#})"),
-                }
+                crate::warn_once!(
+                    "GPU: neighbour search failed ({error:#}), searching on the CPU",
+                    "GPU: neighbour search failed again ({error:#})"
+                );
                 return None;
             }
         };
         let shape = (queries.len(), k);
+        let rows = "the device returns k neighbours for every query";
         Some(KnnGraph {
-            indices: Array2::from_shape_vec(shape, indices).ok()?,
-            dists: Array2::from_shape_vec(shape, dists).ok()?,
+            indices: Array2::from_shape_vec(shape, indices).expect(rows),
+            dists: Array2::from_shape_vec(shape, dists).expect(rows),
         })
     }
 

@@ -12,7 +12,6 @@ use crate::{
     recover::inputs::{Inputs, read_inputs},
     recover::origin::{BinSet, Given, Offered, Origin, Placed},
     recover::settings::Settings,
-    recover::stage_report::StageReport,
     tables::Tables,
 };
 
@@ -100,7 +99,6 @@ pub(crate) struct RecoverEngine {
     quality: ContigMarkers,
     settings: Settings,
     reports: ReportPaths,
-    stages: Option<StageReport>,
     given: Option<Placed>,
     candidates: Vec<BinSet>,
     recovers: bool,
@@ -110,8 +108,7 @@ pub(crate) struct RecoverEngine {
 
 impl RecoverEngine {
     pub fn new(args: &RunArgs, origin: Origin) -> Result<Self> {
-        let mut settings =
-            Settings::of(args, origin.partition_seeds(), origin.split_contamination());
+        let mut settings = Settings::of(args, origin.partition_seeds());
         if origin.keeps_cache() {
             let folder = path::Path::new(&args.common.output_directory).join(CACHE_FOLDER);
             settings = settings.keep_in(folder);
@@ -147,19 +144,12 @@ impl RecoverEngine {
             quality.count_in_place();
         }
         quality.count_sparse_as_presence();
-        let stages = args
-            .reports
-            .stages
-            .as_deref()
-            .map(|directory| StageReport::create(directory, tables.coverage.contig_names.clone()))
-            .transpose()?;
         let mut engine = Self {
             tables,
             annotator,
             quality,
             settings,
             reports: args.reports.clone(),
-            stages,
             recovers: !candidates.is_empty() && !origin.finished(),
             given,
             candidates,
@@ -241,7 +231,6 @@ impl RecoverEngine {
             None => self.partitioned(all_contigs)?,
         };
         self.settings.features.distance.aggregate_weight = weight;
-        self.trace_partition("stage1_settled", &partitioning, all_contigs);
         self.settings.bars.genome = self.smallest_genome(&partitioning, all_contigs);
         debug!(
             "Smallest genome: {} bp (smallest piece {} bp)",
@@ -259,7 +248,6 @@ impl RecoverEngine {
             "Outlier percentage: {:.2}",
             outlier_percentage(&partitioning)
         );
-        self.trace_partition("stage2_outliers", &partitioning, all_contigs);
 
         let mut refined = self.refine_clusters(partitioning, &graph, &knn);
         if !self.candidates.is_empty() {
@@ -272,7 +260,6 @@ impl RecoverEngine {
             .chain(parked.iter().copied())
             .collect::<HashSet<_>>();
         let floor = self.attach(&mut bins, &mut outliers, parked, worth, &knn)?;
-        self.trace_bins("stage6_attached", &bins);
 
         conserved(
             bins.values()
@@ -306,18 +293,6 @@ impl RecoverEngine {
 
     fn lengths(&self) -> &[usize] {
         &self.tables.coverage.contig_lengths
-    }
-
-    fn trace_partition(&self, name: &str, held: &Partitioning, contigs: &[usize]) {
-        if let Some(report) = &self.stages {
-            report.partitioning(name, held, contigs);
-        }
-    }
-
-    fn trace_bins(&self, name: &str, bins: &std::collections::BTreeMap<usize, Vec<usize>>) {
-        if let Some(report) = &self.stages {
-            report.bins(name, bins);
-        }
     }
 
     // Rows run long first, so the long contigs are a prefix of any row-ordered list.

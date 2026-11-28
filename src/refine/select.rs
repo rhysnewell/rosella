@@ -1,7 +1,6 @@
 use std::collections::{BinaryHeap, HashSet};
-use std::sync::atomic::AtomicBool;
 
-use log::{debug, warn};
+use log::debug;
 use rayon::prelude::*;
 
 use crate::embedding::knn::KnnGraph;
@@ -58,11 +57,7 @@ fn rungs_of(
                 Built { knn, order }
             }
             Err(error) => {
-                static SAID: AtomicBool = AtomicBool::new(false);
-                match crate::progress::first(&SAID) {
-                    true => warn!("Pool embedding: {error}"),
-                    false => debug!("Pool embedding: {error}"),
-                }
+                crate::warn_once!("Pool embedding: {error}", "Pool embedding: {error}");
                 return None;
             }
         },
@@ -112,11 +107,7 @@ fn rungs_of(
         let results = match results {
             Ok(results) => results,
             Err(error) => {
-                static SAID: AtomicBool = AtomicBool::new(false);
-                match crate::progress::first(&SAID) {
-                    true => warn!("Pool partition: {error}"),
-                    false => debug!("Pool partition: {error}"),
-                }
+                crate::warn_once!("Pool partition: {error}", "Pool partition: {error}");
                 break;
             }
         };

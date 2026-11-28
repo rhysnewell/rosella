@@ -58,19 +58,14 @@ impl Refiner<'_> {
             (Some(contamination), Some(budget)) => *contamination > budget,
             _ => false,
         };
-        let trigger = should_split(
-            stats,
-            lengths,
-            bin_size,
-            over_budget,
-            self.settings.max_bin_size,
-            round.thresholds,
-        );
-        let Some(trigger) = trigger else {
-            return match indices.len() < MIN_SPLIT_CONTIGS {
-                true => Proposal::TooFewContigs,
-                false => Proposal::NoTrigger,
-            };
+        if indices.len() < MIN_SPLIT_CONTIGS {
+            return Proposal::TooFewContigs;
+        }
+        let max = self.settings.max_bin_size;
+        let Some(trigger) =
+            should_split(stats, lengths, bin_size, over_budget, max, round.thresholds)
+        else {
+            return Proposal::NoTrigger;
         };
         let Some(result) = self.cluster_bin(indices) else {
             return Proposal::NoClustering(trigger);
@@ -153,19 +148,18 @@ impl Refiner<'_> {
     }
 
     fn cluster_bin(&self, indices: &[usize]) -> Option<Partitioning> {
-        let seeds = self.settings.seeds;
         let graph = crate::refine::split_graph::bin_graph(
             &self.features,
             self.judges.assembly,
             indices,
             self.settings.knn.neighbours,
-            seeds.knn,
+            crate::defaults::KNN_SEED,
             self.settings.knn.candidates,
         );
         find_best_partition(
             &graph,
             &self.features.contig_lengths(indices),
-            seeds.partition,
+            crate::defaults::PARTITION_SEED,
             self.settings.partition.for_split(),
         )
         .ok()
@@ -186,8 +180,8 @@ impl Refiner<'_> {
         clusters.sort_unstable();
         let noise = contigs(indices, result.outliers.into_iter());
 
-        let (kept, spare) =
-            judge_split(clusters, noise, |cluster| self.features.bin_size(cluster))?;
+        judge_split(&clusters, &noise, |cluster| self.features.bin_size(cluster))?;
+        let (kept, spare) = (clusters, noise);
 
         let pieces = kept
             .iter()
@@ -206,7 +200,7 @@ impl Refiner<'_> {
             &self.features,
             &outcome.kept,
             round.eligible,
-            self.settings.seeds.seed,
+            self.settings.seed,
         ) {
             return Err(SplitRejection::Unimodal);
         }
@@ -214,7 +208,7 @@ impl Refiner<'_> {
     }
 
     fn stats_of(&self, contigs: &[usize]) -> Option<BinStats> {
-        bin_stats(&self.features, contigs, self.settings.seeds.seed)
+        bin_stats(&self.features, contigs, self.settings.seed)
     }
 
     // A chimeric bin falls apart into tighter pieces. A pure one does not.

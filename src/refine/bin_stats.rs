@@ -186,20 +186,17 @@ impl Thresholds {
             }
         }
         Self {
-            quantile: columns.map(|mut spreads| percentile(&mut spreads, SPLIT_LEVEL_QUANTILE)),
+            quantile: columns.map(|spreads| percentile(spreads, SPLIT_LEVEL_QUANTILE)),
         }
     }
 }
 
-fn percentile(values: &mut [f64], quantile: f64) -> f64 {
+fn percentile(mut values: Vec<f64>, at: f64) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
     values.sort_by(f64::total_cmp);
-    let position = quantile.clamp(0.0, 1.0) * (values.len() - 1) as f64;
-    let below = position.floor() as usize;
-    let above = position.ceil() as usize;
-    values[below] + (values[above] - values[below]) * (position - below as f64)
+    crate::quality::quantile(&values, at)
 }
 
 fn references(n: usize, seed: u64) -> Vec<usize> {

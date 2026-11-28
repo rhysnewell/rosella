@@ -13,14 +13,11 @@ use crate::recover::floor_walk::bands;
 use crate::recover::offered_votes::{Ballot, ballots};
 use crate::recover::recover_engine::RecoverEngine;
 use crate::recover::recover_engine::weight::Worth;
-use crate::refine::owners::{credit, owners};
+use crate::refine::owners::{credit, owners, top};
 use crate::refine::ranking::with_member;
 
 mod plan;
-mod votes;
 mod walk;
-
-use votes::Vote;
 
 // One complete, clean bin in squared marker worth. A smaller gain cannot add a bin.
 const ONE_GENOME: f64 = 100.0 * 100.0;
@@ -41,7 +38,6 @@ struct Walked {
     joins: Vec<(usize, usize)>,
     evidence: Vec<Evidence>,
     floor: usize,
-    votes: Vec<Vote>,
 }
 
 struct Down<'a> {
@@ -145,7 +141,6 @@ impl RecoverEngine {
             }
         };
         let refused = self.refused(&walked.evidence);
-        self.report_votes(&walked.votes, bins);
         let mut taken = 0;
         for (contig, bin) in walked
             .joins
@@ -185,7 +180,7 @@ impl RecoverEngine {
                     band.len(),
                     k,
                     self.settings.knn.candidates,
-                    self.settings.seeds.knn,
+                    crate::defaults::KNN_SEED,
                     prepared.shifted(first),
                 )
             })
@@ -257,7 +252,7 @@ impl RecoverEngine {
             band,
             crate::tuning::ATTACH_NEIGHBOURS,
             self.settings.knn.candidates,
-            self.settings.seeds.knn,
+            crate::defaults::KNN_SEED,
             crate::embedding::KNN_ATTACH,
         )
     }
@@ -353,9 +348,7 @@ pub(super) fn best_bins<'a>(
                 }
                 ballot.voters
             });
-            mass.into_iter()
-                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
-                .map(|(bin, held)| (bin, held / (scale * (1 + voters) as f32)))
+            top(mass, f32::total_cmp).map(|(bin, held)| (bin, held / (scale * (1 + voters) as f32)))
         })
         .collect()
 }

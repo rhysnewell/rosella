@@ -54,10 +54,7 @@ fn profile(members: &[usize], depths: ArrayView2<f64>, lengths: &[usize]) -> Pro
         .map(|contig| lengths[*contig] as f64)
         .collect::<Vec<_>>();
     let total = weights.iter().sum::<f64>();
-    let mut mean = Array1::zeros(depths.ncols());
-    for (log, weight) in logs.iter().zip(&weights) {
-        mean.scaled_add(weight / total, log);
-    }
+    let mean = Array1::from(crate::recover::coherence::centre(members, depths, lengths));
     let mut spread = Array1::zeros(depths.ncols());
     for (log, weight) in logs.iter().zip(&weights) {
         spread.scaled_add(weight / total, &(log - &mean).mapv(|gap| gap * gap));
@@ -146,10 +143,7 @@ impl DepthFit {
                     .filter(|other| *other != donor)
                     .map(|other| (other, self.compare(donor, other).0))
                     .collect::<Vec<_>>();
-                let (top, best) = fits
-                    .iter()
-                    .copied()
-                    .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))?;
+                let (top, best) = crate::refine::owners::top(fits.iter().copied(), f64::total_cmp)?;
                 let share = 1.0 / fits.iter().map(|(_, fit)| (fit - best).exp()).sum::<f64>();
                 (roles[top] == Role::Host && share >= CONFIDENT && self.fits(donor, top))
                     .then_some((donor, top))
@@ -163,11 +157,7 @@ pub(crate) fn median(mut values: Vec<f64>) -> f64 {
         return f64::NAN;
     }
     values.sort_unstable_by(f64::total_cmp);
-    let middle = values.len() / 2;
-    match values.len() % 2 {
-        1 => values[middle],
-        _ => (values[middle - 1] + values[middle]) / 2.0,
-    }
+    crate::quality::quantile(&values, 0.5)
 }
 
 pub fn chi_square_above(statistic: f64, degrees: usize) -> f64 {

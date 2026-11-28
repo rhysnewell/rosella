@@ -6,7 +6,7 @@ use ndarray::s;
 
 use crate::embedding::knn::KnnGraph;
 use crate::markers::viruses::{Call, mobile};
-use crate::quality::Scorer;
+use crate::quality::{Quality, Scorer};
 use crate::recover::coherence::Coherence;
 use crate::recover::fold::Role;
 use crate::recover::recover_engine::RecoverEngine;
@@ -14,6 +14,18 @@ use crate::refine::adrift::scattered;
 use crate::refine::owners::owners;
 
 impl RecoverEngine {
+    pub(super) fn host_coherence<'a>(
+        &self,
+        scored: impl Iterator<Item = (&'a [usize], Quality)>,
+    ) -> Option<Coherence> {
+        let hosts = scored
+            .filter(|(_, score)| Role::of(*score, false) == Role::Host)
+            .map(|(members, _)| members)
+            .collect::<Vec<_>>();
+        let depths = self.tables.coverage.table.slice(s![.., ..;2]);
+        Coherence::of(&hosts, depths, &self.tables.coverage.contig_lengths)
+    }
+
     // A part genome reads clean on markers whatever it mixes, so below a genome's piece a bin
     // under medium quality stays only while its depths agree and its contigs are each other's
     // neighbours, or its genes read phage or plasmid.
@@ -32,17 +44,8 @@ impl RecoverEngine {
             .values()
             .map(|members| self.quality.score(members))
             .collect::<Vec<_>>();
-        let roles = scores
-            .iter()
-            .map(|score| Role::of(*score, false))
-            .collect::<Vec<_>>();
-        let hosts = bins
-            .values()
-            .zip(&roles)
-            .filter(|(_, role)| **role == Role::Host)
-            .map(|(members, _)| members.as_slice())
-            .collect::<Vec<_>>();
-        let Some(coherence) = Coherence::of(&hosts, depths, lengths) else {
+        let scored = bins.values().map(Vec::as_slice).zip(scores.iter().copied());
+        let Some(coherence) = self.host_coherence(scored) else {
             return Ok(Vec::new());
         };
         let piece = self.settings.bars.piece();
@@ -58,7 +61,7 @@ impl RecoverEngine {
                 Role::partial(**score)
                     && members.len() > 1
                     && !whole.contains(bin)
-                    && members.iter().map(|contig| lengths[*contig]).sum::<usize>() < piece
+                    && crate::rows::bases(lengths, members) < piece
                     && loose(members)
             })
             .map(|((bin, _), _)| *bin)

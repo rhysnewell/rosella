@@ -95,7 +95,7 @@ impl crate::quality::Scorer for ContigMarkers {
     }
 
     fn points(&self, contigs: &[usize], weight: f64) -> Vec<(usize, f64)> {
-        ContigMarkers::points(self, contigs, weight)
+        self.points_by(contigs, weight, false)
     }
 
     fn score_on(&self, contigs: &[usize], set: u16) -> Quality {
@@ -266,10 +266,6 @@ impl ContigMarkers {
         Some((chosen, counts))
     }
 
-    pub fn points(&self, contigs: &[usize], weight: f64) -> Vec<(usize, f64)> {
-        self.points_by(contigs, weight, false)
-    }
-
     fn points_by(&self, contigs: &[usize], weight: f64, fair: bool) -> Vec<(usize, f64)> {
         let Some((chosen, counts)) = self.chosen_by(contigs, fair) else {
             return Vec::new();
@@ -332,7 +328,7 @@ impl ContigMarkers {
         let counted = |hit: &&Hit| {
             !(whole_only && hit.partial)
                 && self.set.sets.holds(chosen, hit.marker as usize)
-                && !self.is_multicopy(hit.marker)
+                && !multicopy::flagged(&self.multicopy, hit.marker)
         };
         let held = self.per_contig[contig]
             .iter()
@@ -357,7 +353,7 @@ impl ContigMarkers {
         let mut held = self.per_contig[contig]
             .iter()
             .filter(|hit| !hit.partial && self.set.sets.holds(chosen, hit.marker as usize))
-            .filter(|hit| !self.is_multicopy(hit.marker))
+            .filter(|hit| !multicopy::flagged(&self.multicopy, hit.marker))
             .map(|hit| hit.marker as usize)
             .collect::<Vec<_>>();
         held.dedup();
@@ -431,13 +427,5 @@ impl ContigMarkers {
             }
             counts[marker as usize].complete = copies.len() as u32;
         }
-    }
-
-    fn is_multicopy(&self, marker: u16) -> bool {
-        self.multicopy
-            .get()
-            .and_then(|mask| mask.get(marker as usize))
-            .copied()
-            .unwrap_or(false)
     }
 }

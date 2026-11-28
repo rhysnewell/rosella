@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use log::debug;
 
 use super::ContigMarkers;
-use super::replicon::quantile;
+use crate::quality::quantile;
 use crate::quality::{Bars, Quality, Scorer};
 
 pub(super) const LEAST_READINGS: usize = 4;

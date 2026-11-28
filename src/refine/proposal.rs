@@ -17,10 +17,10 @@ pub(crate) struct SplitOutcome {
 // Size is not a bar here. The pool can still grow a piece too small to write, so `bin_writer`
 // applies the bin floor once, at the end.
 pub fn judge_split(
-    clusters: Vec<Vec<usize>>,
-    noise: Vec<usize>,
+    clusters: &[Vec<usize>],
+    noise: &[usize],
     size_of: impl Fn(&[usize]) -> usize,
-) -> Result<(Vec<Vec<usize>>, Vec<usize>), SplitRejection> {
+) -> Result<(), SplitRejection> {
     let distinct = clusters.len() + usize::from(!noise.is_empty());
     if distinct <= 1 {
         return Err(SplitRejection::SingleCluster);
@@ -28,14 +28,14 @@ pub fn judge_split(
 
     let bin_size = clusters
         .iter()
-        .chain(std::iter::once(&noise))
         .map(|contigs| size_of(contigs))
+        .chain(std::iter::once(size_of(noise)))
         .sum::<usize>() as f64;
-    if size_of(&noise) as f64 > crate::tuning::MAX_NOISE_FRACTION * bin_size {
+    if size_of(noise) as f64 > crate::tuning::MAX_NOISE_FRACTION * bin_size {
         return Err(SplitRejection::AllNoise);
     }
 
-    Ok((clusters, noise))
+    Ok(())
 }
 
 pub fn leaves_two_standing(

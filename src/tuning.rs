@@ -17,8 +17,6 @@ pub const REQUIRED_IMPROVEMENT: f64 = 0.9;
 // explained.
 pub const MAX_NOISE_FRACTION: f64 = 0.6;
 
-pub const FAMILY_ALPHA: f64 = 0.05;
-
 pub const BISECT_SIZE_MULTIPLE: usize = 2;
 
 // Two candidates a hundredth of a bin apart are the same proposal to the bar, so a lineage

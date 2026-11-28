@@ -22,7 +22,6 @@ impl RecoverEngine {
         let voters = (0..arms.len()).collect::<Vec<_>>();
         let partitioning = self.contest("contest", &arms, &voters, contigs);
         let weighed = self.weighed(&partitioning, contigs)?;
-        self.learn_multicopy(&partitioning, contigs);
         Ok(self.settled(partitioning, weighed, contigs, long))
     }
 
@@ -58,9 +57,6 @@ impl RecoverEngine {
         });
         let combined = self.with_judge(contigs, |judge| combine(arms, voters, judge));
         progress::done(&bar);
-        if let Some(report) = &self.stages {
-            report.combined(name, arms, &combined, contigs);
-        }
-        combined.partitioning
+        combined
     }
 }

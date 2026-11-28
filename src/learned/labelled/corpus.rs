@@ -1,10 +1,9 @@
 use anyhow::Result;
 use ndarray::{Array2, ArrayView2};
 use rand::{Rng, SeedableRng, rngs::StdRng};
-use rayon::prelude::*;
 
 use crate::kmers::halves::Halves;
-use crate::learned::corpus::{Batch, Scales, depth_of};
+use crate::learned::corpus::{Batch, Scales, depth_of, filled};
 use crate::learned::labelled::pieces::{CUTS, SIDES, pieces};
 use crate::learned::loss::Mates;
 use crate::learned::neighbours::Lender;
@@ -22,7 +21,6 @@ pub struct Inputs<'a> {
     pub composition: ArrayView2<'a, f64>,
     pub coverage: ArrayView2<'a, f64>,
     pub labels: &'a [Vec<usize>],
-    pub families: Vec<Vec<u32>>,
     pub halves: &'a Halves,
     pub halves_floor: usize,
     pub kmer_size: usize,
@@ -172,25 +170,16 @@ impl Corpus {
             picks.push((row, 2 * cut + side, true));
             picks.push((row, 2 * cut + 1 - side, true));
         }
-        let key = rng.random::<u64>();
         let columns = self.scales.width();
-        let mut features = Array2::zeros((picks.len(), columns));
-        features
-            .as_slice_mut()
-            .expect("a fresh table is contiguous")
-            .par_chunks_mut(columns)
-            .zip(&picks)
-            .enumerate()
-            .for_each(|(at, (out, (row, option, cropped)))| {
-                let mut rng = StdRng::seed_from_u64(crate::digest::mix(key ^ at as u64));
-                let (composition, span) = self.view(*row, *option, *cropped);
-                let depth = self.depth_view(&mut rng, *row, span);
-                self.scales.features(
-                    composition.iter().map(|value| f64::from(*value)),
-                    &depth,
-                    out,
-                );
-            });
+        let features = filled(rng, columns, &picks, |rng, (row, option, cropped), out| {
+            let (composition, span) = self.view(*row, *option, *cropped);
+            let depth = self.depth_view(rng, *row, span);
+            self.scales.features(
+                composition.iter().map(|value| f64::from(*value)),
+                &depth,
+                out,
+            );
+        });
         let labels = picks.iter().map(|(row, _, _)| self.labels[*row]).collect();
         Batch {
             features,

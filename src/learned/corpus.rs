@@ -143,6 +143,28 @@ pub struct Batch {
     pub mates: Mates,
 }
 
+// Each row draws from a stream keyed on its place, so the batch reads the same on any thread count.
+pub(crate) fn filled<P: Sync>(
+    rng: &mut StdRng,
+    columns: usize,
+    picks: &[P],
+    fill: impl Fn(&mut StdRng, &P, &mut [f32]) + Sync,
+) -> Array2<f32> {
+    let key = rng.random::<u64>();
+    let mut features = Array2::zeros((picks.len(), columns));
+    features
+        .as_slice_mut()
+        .expect("a fresh table is contiguous")
+        .par_chunks_mut(columns)
+        .zip(picks)
+        .enumerate()
+        .for_each(|(at, (out, pick))| {
+            let mut rng = StdRng::seed_from_u64(crate::digest::mix(key ^ at as u64));
+            fill(&mut rng, pick, out);
+        });
+    features
+}
+
 impl<'a> Corpus<'a> {
     pub fn new(inputs: &Inputs<'a>) -> Result<Self> {
         let contigs = inputs.composition.nrows();
@@ -179,33 +201,22 @@ impl<'a> Corpus<'a> {
                 picks.push((row, *crate::rows::draw(rng, &mut slots, at)));
             }
         }
-        let key = rng.random::<u64>();
-        let columns = self.scales.width();
-        let mut features = Array2::zeros((picks.len(), columns));
-        features
-            .as_slice_mut()
-            .expect("a fresh table is contiguous")
-            .par_chunks_mut(columns)
-            .zip(&picks)
-            .enumerate()
-            .for_each(|(at, (out, (row, view)))| {
-                let slot = row * VIEWS + view;
-                let composition =
-                    &self.crops.composition[slot * self.width..(slot + 1) * self.width];
-                let mut depth = self
-                    .spans
-                    .view(*row, *view)
-                    .iter()
-                    .map(|value| f64::from(*value))
-                    .collect::<Vec<_>>();
-                let mut rng = StdRng::seed_from_u64(crate::digest::mix(key ^ at as u64));
-                self.lender.lend(&mut rng, *row, &mut depth);
-                self.scales.features(
-                    composition.iter().map(|value| f64::from(*value)),
-                    &depth,
-                    out,
-                );
-            });
+        let features = filled(rng, self.scales.width(), &picks, |rng, (row, view), out| {
+            let slot = row * VIEWS + view;
+            let composition = &self.crops.composition[slot * self.width..(slot + 1) * self.width];
+            let mut depth = self
+                .spans
+                .view(*row, *view)
+                .iter()
+                .map(|value| f64::from(*value))
+                .collect::<Vec<_>>();
+            self.lender.lend(rng, *row, &mut depth);
+            self.scales.features(
+                composition.iter().map(|value| f64::from(*value)),
+                &depth,
+                out,
+            );
+        });
         let labels = picks.iter().map(|(row, _)| *row as u32).collect();
         let mates = match apart {
             true => self.unshared(contigs, 1 + stretches),
@@ -310,10 +321,7 @@ pub fn centred_unit(mut table: Array2<f32>) -> Array2<f32> {
             for value in values.iter_mut() {
                 *value -= mean;
             }
-            let length = values.iter().map(|value| value * value).sum::<f32>().sqrt();
-            for value in values.iter_mut() {
-                *value /= length.max(1e-12);
-            }
         });
+    crate::learned::norm::unit(&mut table);
     table
 }

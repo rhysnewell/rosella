@@ -1,4 +1,3 @@
-use ndarray::linalg::general_mat_mul;
 use ndarray::{Array2, ArrayView2, s};
 use rand::Rng;
 use rayon::prelude::*;
@@ -26,7 +25,7 @@ pub fn relatives(composition: ArrayView2<f32>, labels: &[u32]) -> Vec<[u32; RELA
                 let end = (start + SWEEP).min(n);
                 let mut view = similarity.slice_mut(s![.., ..end - start]);
                 let others = composition.slice(s![start..end, ..]);
-                general_mat_mul(1.0, &query, &others.t(), 0.0, &mut view);
+                crate::learned::gemm::product(1.0, query, others.t(), 0.0, view.view_mut());
                 for (at, row) in view.outer_iter().enumerate() {
                     let own = labels[rows.start + at];
                     let kept = &mut best[at];

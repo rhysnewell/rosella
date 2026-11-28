@@ -378,6 +378,17 @@ pub fn first(said: &AtomicBool) -> bool {
     !said.swap(true, Ordering::Relaxed)
 }
 
+#[macro_export]
+macro_rules! warn_once {
+    ($first:literal, $again:literal) => {{
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        match $crate::progress::first(&SAID) {
+            true => log::warn!($first),
+            false => log::debug!($again),
+        }
+    }};
+}
+
 fn clock(elapsed: Duration) -> String {
     let seconds = elapsed.as_secs();
     match seconds {

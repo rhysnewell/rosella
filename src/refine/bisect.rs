@@ -13,8 +13,8 @@ pub fn eligible(features: &ContigFeatures, indices: &[usize], piece: usize) -> b
 
 // Bonferroni over every bin tested this round, with the bootstrap sized so that one draw
 // resolves the corrected level.
-fn draws_for(eligible: usize) -> usize {
-    (eligible.max(1) as f64 / crate::tuning::FAMILY_ALPHA).ceil() as usize
+pub(crate) fn draws_for(eligible: usize) -> usize {
+    (eligible.max(1) as f64 / crate::quality::FAMILY_ERROR).ceil() as usize
 }
 
 // Any cut makes tighter pieces, so tightness alone would accept a cut through one genome.

@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use log::debug;
 
 use super::ContigMarkers;
@@ -81,14 +83,13 @@ impl ContigMarkers {
         let _ = self.multicopy.set(mask);
         let _ = self.checkm_multicopy.set(checkm_mask);
     }
+}
 
-    pub(super) fn is_checkm_multicopy(&self, model: u16) -> bool {
-        self.checkm_multicopy
-            .get()
-            .and_then(|mask| mask.get(model as usize))
-            .copied()
-            .unwrap_or(false)
-    }
+pub(super) fn flagged(mask: &OnceLock<Vec<bool>>, at: u16) -> bool {
+    mask.get()
+        .and_then(|mask| mask.get(usize::from(at)))
+        .copied()
+        .unwrap_or(false)
 }
 
 fn named<'a>(mask: &[bool], name: impl Fn(u16) -> &'a str) -> String {

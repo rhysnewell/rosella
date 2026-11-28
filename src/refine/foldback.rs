@@ -25,7 +25,11 @@ pub fn fold_back(
         if left.is_empty() || judge(features, quality, &left, reported) == Verdict::Adopt {
             continue;
         }
-        let Some((at, held)) = heir(contigs, &owner, |contig| features.length(contig)) else {
+        let Some((at, held)) = heir(
+            contigs,
+            |contig| owner.get(&contig).copied(),
+            |contig| features.length(contig),
+        ) else {
             continue;
         };
         if 2 * held <= features.bin_size(contigs) {

@@ -183,10 +183,7 @@ impl Panel {
     }
 
     pub fn lineage_name(&self, at: usize) -> &str {
-        self.lineages
-            .get(at)
-            .map(|held| held.name.as_str())
-            .unwrap_or_default()
+        &self.lineages[at].name
     }
 
     pub fn reads_gtdb(&self, at: usize) -> bool {

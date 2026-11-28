@@ -29,7 +29,6 @@ impl RecoverEngine {
         );
         let mut bar = Bar::default();
         let mut bars = Vec::new();
-        let mut read = Vec::new();
         let mut ceiling = self.settings.lengths.cutoff;
         for (at, span) in spans.iter().enumerate() {
             let band = &order[span.clone()];
@@ -37,10 +36,7 @@ impl RecoverEngine {
             let low = lengths[band[band.len() - 1]];
             let open = down.open(span.clone());
             let joinable = open.iter().map(|at| order[*at]).collect::<Vec<_>>();
-            let sequence = joinable
-                .iter()
-                .map(|contig| lengths[*contig])
-                .sum::<usize>();
+            let sequence = crate::rows::bases(lengths, &joinable);
             let annotation = self.annotator.annotate(low..ceiling)?;
             self.quality
                 .fill(annotation, &self.tables.coverage.contig_names, band);
@@ -71,12 +67,6 @@ impl RecoverEngine {
                 .map(|(contig, bin, _)| (*contig, *bin))
                 .collect::<Vec<_>>();
             let seen = self.marker_evidence(bins, &pairs);
-            if self.stages.is_some() {
-                read.extend(
-                    seen.iter()
-                        .map(|seen| (share_of[&seen.contig], seen.clone())),
-                );
-            }
             let Some(needs) = bar.add(
                 seen.iter()
                     .map(|seen| (share_of[&seen.contig], seen.in_place, seen.complete)),
@@ -96,7 +86,6 @@ impl RecoverEngine {
             debug!("Attach from {low} bp: neighbour share over {needs:.2}");
             bars.push(needs);
         }
-        self.report_markers(&read, bins);
         Ok(bars)
     }
 

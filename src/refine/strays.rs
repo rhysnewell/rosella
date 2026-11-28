@@ -1,8 +1,8 @@
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::quality::Scorer;
 use crate::refine::disjoint_set::DisjointSet;
+use crate::refine::owners::heir;
 use crate::refine::rung::{Bars, RUNGS};
 
 // Each chain's root is its smallest contig, so the chains come out in one order on every run.
@@ -48,16 +48,7 @@ pub fn gather(
         .collect::<Vec<_>>();
     let mut moved = Vec::new();
     for chain in chains(&held) {
-        let mut bases = BTreeMap::<usize, usize>::new();
-        for contig in &chain {
-            if let Some(bin) = owner[contig] {
-                *bases.entry(bin).or_default() += lengths[*contig];
-            }
-        }
-        let Some(home) = bases
-            .into_iter()
-            .max_by_key(|(bin, held)| (*held, Reverse(*bin)))
-            .map(|(bin, _)| bin)
+        let Some((home, _)) = heir(&chain, |contig| owner[&contig], |contig| lengths[contig])
         else {
             continue;
         };

@@ -25,7 +25,7 @@ pub(crate) fn logs(contig: usize, depths: ArrayView2<'_, f64>) -> impl Iterator<
 
 pub(crate) fn centre(members: &[usize], depths: ArrayView2<f64>, lengths: &[usize]) -> Vec<f64> {
     let mut mean = vec![0.0; depths.ncols()];
-    let total = members.iter().map(|contig| lengths[*contig]).sum::<usize>() as f64;
+    let total = crate::rows::bases(lengths, members) as f64;
     for contig in members {
         let weight = lengths[*contig] as f64 / total;
         for (sum, log) in mean.iter_mut().zip(logs(*contig, depths)) {
@@ -100,7 +100,7 @@ impl Coherence {
         read_lengths: &[f64],
     ) -> bool {
         let mean = centre(members, depths, lengths);
-        let total = members.iter().map(|contig| lengths[*contig]).sum::<usize>() as f64;
+        let total = crate::rows::bases(lengths, members) as f64;
         let expected = (0..depths.ncols())
             .map(|sample| {
                 members

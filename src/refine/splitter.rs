@@ -12,7 +12,6 @@ use crate::{
     refine::bisect,
     refine::gates::{Rejections, TriggerCounts},
     refine::proposal::Proposal,
-    seeds::Seeds,
 };
 
 mod accept;
@@ -22,8 +21,7 @@ pub struct RefineSettings {
     pub piece: usize,
     pub max_bin_size: usize,
     pub knn: KnnSettings,
-    pub refine: bool,
-    pub seeds: Seeds,
+    pub seed: u64,
     pub max_contamination: Option<f64>,
     pub partition: Partition,
 }
@@ -93,9 +91,6 @@ impl<'a> Refiner<'a> {
     }
 
     pub fn run(mut self) -> Refined {
-        if !self.settings.refine {
-            return self.refined;
-        }
         let stats = self.bin_stats();
         let thresholds = Thresholds::from_bins(stats.values());
         let pending = self.refined.bins.keys().copied().collect::<Vec<_>>();
@@ -146,7 +141,7 @@ impl<'a> Refiner<'a> {
     // Every bin, since the levels a bin is judged against are a quantile over all of them.
     fn bin_stats(&self) -> BTreeMap<usize, BinStats> {
         let _timer = crate::timing::scope("bin_stats");
-        let seed = self.settings.seeds.seed;
+        let seed = self.settings.seed;
         self.refined
             .bins
             .par_iter()

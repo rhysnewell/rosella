@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::multicopy::flagged;
 use super::{ContigMarkers, Place, Tally};
 use crate::quality::Quality;
 
@@ -141,10 +142,6 @@ impl ContigMarkers {
         copies
     }
 
-    fn checkm_on(&self, contigs: &[usize], counts: &[Tally], set: usize) -> Option<Reading> {
-        self.checkm_read(contigs, counts, set, false)
-    }
-
     pub(super) fn checkm_read(
         &self,
         contigs: &[usize],
@@ -157,7 +154,7 @@ impl ContigMarkers {
         let mut copies = self.lineage_copies(contigs, counts, at, judged);
         if judged && !panel.reads_gtdb(at) {
             for (model, held) in copies.iter_mut().enumerate() {
-                if self.is_checkm_multicopy(model as u16) {
+                if flagged(&self.checkm_multicopy, model as u16) {
                     *held = (*held).min(1);
                 }
             }
@@ -178,7 +175,7 @@ impl ContigMarkers {
             return carried;
         };
         self.each_counted(contigs, at, |position, model| {
-            if !self.is_checkm_multicopy(model) {
+            if !flagged(&self.checkm_multicopy, model) {
                 carried[position].push(self.set.len() + usize::from(model));
             }
         });
@@ -195,7 +192,7 @@ impl ContigMarkers {
             .map(|set| SetReading {
                 set,
                 gtdb: self.gtdb_on(&counts, set),
-                checkm: self.checkm_on(contigs, &counts, set),
+                checkm: self.checkm_read(contigs, &counts, set, false),
             })
             .collect();
         Some((chosen, sets))

@@ -33,8 +33,8 @@ pub(crate) const VIEWS_PER_STEP: usize = 4096;
 // loss at 0.1 (Khosla et al. 2020) on every tier of mouse gut.
 const TEMPERATURE: f32 = 0.07;
 const DROPOUT: f32 = 0.2;
-const PEAK_RATE: f64 = 2e-3;
-const DECAY: f64 = 1e-4;
+pub(crate) const PEAK_RATE: f64 = 2e-3;
+pub(crate) const DECAY: f64 = 1e-4;
 
 pub struct Learned {
     net: Towers,
@@ -210,14 +210,10 @@ impl Learned {
                 Ok(Some(embedded)) => embedded,
                 Ok(None) => self.net.embed(input),
                 Err(error) => {
-                    static FAILED: std::sync::atomic::AtomicBool =
-                        std::sync::atomic::AtomicBool::new(false);
-                    match crate::progress::first(&FAILED) {
-                        true => {
-                            log::warn!("GPU: embedding failed ({error:#}), embedding on the CPU")
-                        }
-                        false => log::debug!("GPU: embedding failed again ({error:#})"),
-                    }
+                    crate::warn_once!(
+                        "GPU: embedding failed ({error:#}), embedding on the CPU",
+                        "GPU: embedding failed again ({error:#})"
+                    );
                     self.net.embed(input)
                 }
             },

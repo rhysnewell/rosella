@@ -125,7 +125,7 @@ impl RecoverEngine {
             outliers,
             score: None,
             arm: self.settings.partition,
-            seed: self.settings.seeds.partition,
+            seed: crate::defaults::PARTITION_SEED,
         }
     }
 
@@ -309,7 +309,7 @@ impl RecoverEngine {
         )
     }
 
-    fn long(&self, members: impl Iterator<Item = usize>) -> Vec<usize> {
+    pub(super) fn long(&self, members: impl Iterator<Item = usize>) -> Vec<usize> {
         let lengths = &self.tables.coverage.contig_lengths;
         sorted(members.filter(|contig| lengths[*contig] >= self.settings.lengths.cutoff))
     }
@@ -337,7 +337,7 @@ impl RecoverEngine {
             .near_complete(partitioning, contigs)
             .iter()
             .map(|members| {
-                let bp = members.iter().map(|contig| lengths[*contig]).sum::<usize>();
+                let bp = crate::rows::bases(lengths, members);
                 100.0 * bp as f64 / self.quality.score(members).completeness
             })
             .min_by(f64::total_cmp);
@@ -355,8 +355,7 @@ impl RecoverEngine {
                 .filter(|contig| lengths[*contig] >= 2 * self.settings.lengths.cutoff)
                 .filter(|contig| self.labelled().is_none_or(|learned| learned.holds(*contig))),
         );
-        let order =
-            crate::seeds::sample_positions(pool.len(), pool.len(), self.settings.seeds.seed);
+        let order = crate::seeds::sample_positions(pool.len(), pool.len(), self.settings.seed);
         if order.len() <= NEIGHBOURS {
             debug!(
                 "Coverage weight: unchanged ({} near complete bins, {} contigs)",
@@ -408,7 +407,7 @@ impl RecoverEngine {
             .map(|contig| self.lengths()[*contig])
             .collect::<Vec<_>>();
         if let Some(space) = &self.tables.learned {
-            halves = space.halves(halves, &coverage, &lengths, self.settings.seeds.seed);
+            halves = space.halves(halves, &coverage, &lengths, self.settings.seed);
         }
         let [first, second] = halves;
         let contigs = Contigs {
@@ -420,7 +419,7 @@ impl RecoverEngine {
         Ok(recall(
             &contigs,
             &self.settings.features.distance,
-            self.settings.seeds.seed,
+            self.settings.seed,
         ))
     }
 }

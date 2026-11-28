@@ -316,20 +316,30 @@ pub fn read(path: &Path, set: &MarkerSet) -> Result<Rows> {
             coding_bases,
             genes,
         });
-        rows.hits.push(
-            hits.split(',')
-                .filter(|field| !field.is_empty())
-                .filter_map(|field| Hit::decode(field, set))
-                .collect(),
-        );
-        rows.checkm.push(
-            checkm
-                .split(',')
-                .filter_map(|field| decode_copies(field, set))
-                .collect(),
-        );
+        let Some((hits, copies)) = markers(hits, checkm, set) else {
+            bail!(
+                "{} holds a marker it cannot read for {name}",
+                path.display()
+            );
+        };
+        rows.hits.push(hits);
+        rows.checkm.push(copies);
     }
     Ok(rows)
+}
+
+fn markers(hits: &str, checkm: &str, set: &MarkerSet) -> Option<(Vec<Hit>, Vec<Copies>)> {
+    let hits = hits
+        .split(',')
+        .filter(|field| !field.is_empty())
+        .map(|field| Hit::decode(field, set))
+        .collect::<Option<_>>()?;
+    let copies = checkm
+        .split(',')
+        .filter(|field| !field.is_empty())
+        .map(|field| decode_copies(field, set))
+        .collect::<Option<_>>()?;
+    Some((hits, copies))
 }
 
 fn decode_copies(field: &str, set: &MarkerSet) -> Option<Copies> {

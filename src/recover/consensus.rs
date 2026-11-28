@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand::{SeedableRng, rngs::StdRng};
 use rayon::prelude::*;
 
 use crate::recover::ladder::{Judge, Offered};
+use crate::refine::bisect::draws_for;
 use crate::refine::ranking::{remaining, sorted};
-use crate::tuning::FAMILY_ALPHA;
 
 // Markers read a clean part of a genome as whole, so a winner's contigs are settled by which
 // bins the other binners keep them in instead.
@@ -250,11 +250,7 @@ impl Ballots {
 // Markers cannot see marker-free contigs, so binners vote on those. Marker contigs are the
 // markers' own evidence, so the vote never takes a winner out of the counted tier.
 fn held_tier(judge: &Judge, taken: &[usize], kept: Vec<usize>) -> Vec<usize> {
-    let accept = judge.bars.at(0).completeness;
-    let counted = |contigs: &[usize]| {
-        let quality = judge.score(contigs);
-        quality.completeness >= accept && quality.contamination <= judge.bars.tier()
-    };
+    let counted = |contigs: &[usize]| judge.score(contigs).clears(judge.bars.counted());
     if !counted(taken) || counted(&kept) {
         return kept;
     }
@@ -362,12 +358,11 @@ impl Profile {
             return false;
         }
         let observed = self.gap(&picked);
-        let draws = (tests as f64 / FAMILY_ALPHA).ceil() as usize;
         let mut rng = StdRng::seed_from_u64(seed);
         let mut order = (0..n).collect::<Vec<_>>();
-        (0..draws).all(|_| {
+        (0..draws_for(tests)).all(|_| {
             for slot in 0..picked.len() {
-                order.swap(slot, rng.random_range(slot..n));
+                crate::rows::draw(&mut rng, &mut order, slot);
             }
             self.gap(&order[..picked.len()]) < observed
         })

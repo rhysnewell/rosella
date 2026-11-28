@@ -42,8 +42,8 @@ pub fn combine(coverage: f64, composition: f64, weight: f64) -> f64 {
     weight * coverage + (1.0 - weight) * composition
 }
 
-// The parts of the distance that are swept rather than derived. Carried as one value
-// because the embedding and the refiner both compute it and must not drift apart.
+// Carried as one value because the embedding and the refiner both compute the distance and
+// must not drift apart.
 #[derive(Debug, Clone, Default)]
 pub struct DistanceSettings {
     pub presence_fraction: f64,

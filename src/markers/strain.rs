@@ -168,19 +168,19 @@ impl Annotator {
             .zip(&carriers)
             .map(|(name, contig)| (name.as_str(), *contig))
             .collect::<HashMap<_, _>>();
-        let mut homes = HashMap::<usize, Vec<&Wanted>>::new();
-        for held in wanted {
-            for contig in held.contigs {
-                homes.entry(*contig).or_default().push(held);
-            }
-        }
+        let homes = crate::rows::holders(wanted.iter().map(|held| held.contigs));
         let panel = &markers.set.checkm;
         let mut found = Vec::new();
         for (name, copy, protein) in self.checkm_proteins(&subset_names, "doubled.fna")? {
             let Some(contig) = at.get(name.as_str()) else {
                 continue;
             };
-            for held in homes.get(contig).into_iter().flatten() {
+            for held in homes
+                .get(contig)
+                .into_iter()
+                .flatten()
+                .map(|at| &wanted[*at])
+            {
                 let counted = usize::from(copy.set) == held.at && held.models.contains(&copy.model);
                 if let Some(profile) = panel.searched_name(copy.model).filter(|_| counted) {
                     found.push(Held {

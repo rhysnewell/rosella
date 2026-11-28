@@ -39,6 +39,7 @@ pub struct BinSet {
 pub struct Placed {
     pub bins: BTreeMap<usize, Vec<usize>>,
     pub contamination: HashMap<usize, f64>,
+    pub budget: Option<f64>,
     pub universe: HashSet<String>,
 }
 
@@ -47,13 +48,6 @@ impl Origin<'_> {
         match self {
             Self::Partition(args) | Self::Ensemble(args, _) => args.partition_seeds as usize,
             Self::Given(_) => 1,
-        }
-    }
-
-    pub fn split_contamination(&self) -> Option<f64> {
-        match self {
-            Self::Given(given) => given.budget,
-            _ => None,
         }
     }
 
@@ -81,10 +75,10 @@ impl Origin<'_> {
     }
 
     pub fn place(&self, rows: &[String], universe: Option<HashSet<String>>) -> Option<Placed> {
-        match (self, universe) {
-            (Self::Given(given), Some(universe)) => Some(given.place(rows, universe)),
-            _ => None,
-        }
+        let Self::Given(given) = self else {
+            return None;
+        };
+        Some(given.place(rows, universe?))
     }
 
     // Each binner's bins are one more arm for the per-bin combination, on the rows the tables hold.
@@ -253,6 +247,7 @@ impl Given {
         Placed {
             bins,
             contamination,
+            budget: self.budget,
             universe,
         }
     }

@@ -7,7 +7,7 @@ use log::{debug, warn};
 use crate::external::hmmer_engine;
 use crate::markers::Annotator;
 use crate::markers::called::Called;
-use crate::markers::fragments::{self, Bar, Bars, cutoffs};
+use crate::markers::fragments::{self, Bars};
 
 mod cache;
 
@@ -93,7 +93,7 @@ impl Viruses {
         let models = zstd::decode_all(MODELS_ZST)?;
         let mut table = String::new();
         flate2::read::GzDecoder::new(TABLE_GZ).read_to_string(&mut table)?;
-        let bars = gathering(std::str::from_utf8(&models)?);
+        let bars = fragments::bars_in(std::str::from_utf8(&models)?, false);
         let floor = fragments::floor(&bars, 1.0);
         Ok(Self {
             models,
@@ -139,21 +139,6 @@ impl Viruses {
             })
             .collect())
     }
-}
-
-fn gathering(models: &str) -> Bars {
-    let mut bars = Bars::new();
-    let mut name = None;
-    for line in models.lines() {
-        if let Some(rest) = line.strip_prefix("NAME") {
-            name = Some(rest.trim().to_string());
-        } else if let Some((sequence, domain)) = line.strip_prefix("GA ").and_then(cutoffs)
-            && let Some(name) = name.take()
-        {
-            bars.insert(name, Bar { sequence, domain });
-        }
-    }
-    bars
 }
 
 impl Annotator {

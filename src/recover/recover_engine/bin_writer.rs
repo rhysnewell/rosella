@@ -17,8 +17,7 @@ use crate::recover::circular;
 use crate::recover::fold::{DepthFit, Role};
 use crate::recover::recover_engine::{RecoverEngine, UNBINNED};
 use crate::recover::rejoin::rejoins;
-use crate::refine::adrift::{adrift, readings};
-use crate::refine::owners::owners;
+use crate::refine::adrift::adrift;
 use crate::refine::strays::chains;
 
 const REPLICON_PREFIX: &str = "replicon_";
@@ -97,55 +96,12 @@ impl RecoverEngine {
             .filter(|(_, members)| self.quality.score(members).clears(bars))
             .map(|(bin, _)| *bin)
             .collect::<HashSet<_>>();
-        let shed = adrift(&bins, &finished, &self.tables.coverage.contig_lengths, knn);
-        if let Some(report) = &self.stages {
-            let owner = owners(bins.iter().map(|(bin, members)| (*bin, members)));
-            let mut lost = HashMap::<usize, usize>::new();
-            for contig in &shed {
-                *lost.entry(owner[contig]).or_default() += 1;
-            }
-            let rows = bins.iter().map(|(bin, members)| {
-                let score = self.quality.score(members);
-                format!(
-                    "{}\t{}\t{}\t{:.2}\t{:.2}\t{}",
-                    bin,
-                    names[members[0]],
-                    members.len(),
-                    score.completeness,
-                    score.contamination,
-                    lost.get(bin).copied().unwrap_or(0)
-                )
-            });
-            report.table(
-                "adrift_bins",
-                "bin\tfirst\tcontigs\tcompleteness\tcontamination\tshed",
-                rows,
-            );
-        }
-        departures.passengers.extend(shed);
-        if let Some(report) = &self.stages {
-            let lengths = &self.tables.coverage.contig_lengths;
-            let rows = readings(&bins, lengths, knn).into_iter().map(|reading| {
-                let repeats = match self.quality.carries(reading.contig) {
-                    true => self.quality.repeats(&bins[&reading.bin], reading.contig),
-                    false => None,
-                };
-                format!(
-                    "{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{}",
-                    names[reading.contig],
-                    reading.bin,
-                    reading.weighted,
-                    reading.counted,
-                    reading.top,
-                    repeats.map_or(String::new(), |repeats| u8::from(repeats).to_string())
-                )
-            });
-            report.table(
-                "adrift",
-                "contig\tbin\tweighted\tcounted\ttop\trepeats",
-                rows,
-            );
-        }
+        departures.passengers.extend(adrift(
+            &bins,
+            &finished,
+            &self.tables.coverage.contig_lengths,
+            knn,
+        ));
         departures.passengers.sort_unstable();
         departures.passengers.dedup();
         let mut leftover = outliers.into_iter().collect::<Vec<_>>();
@@ -162,10 +118,7 @@ impl RecoverEngine {
         let replicons = departures.replicons;
         let groups = self.replicon_groups(&replicons);
         bins.retain(|bin, contigs| {
-            let bp = contigs
-                .iter()
-                .map(|contig| self.tables.coverage.contig_lengths[*contig])
-                .sum::<usize>();
+            let bp = crate::rows::bases(self.lengths(), contigs);
             let kept = bp >= self.settings.lengths.min_bin || whole.contains(bin);
             if !kept {
                 leftover.extend(contigs.iter().copied());
@@ -184,7 +137,10 @@ impl RecoverEngine {
             knn,
         );
         for bin in self.incoherent(&bins, &whole, knn)? {
-            leftover.extend(bins.remove(&bin).unwrap_or_default());
+            leftover.extend(
+                bins.remove(&bin)
+                    .expect("incoherent reads its bins from this map"),
+            );
         }
         leftover.extend(departures.passengers);
         // A contig under the attach floor is written unbinned, so a bridge must not place it.
@@ -226,16 +182,7 @@ impl RecoverEngine {
         let Some(given) = &self.given else {
             return HashSet::new();
         };
-        let cutoff = self.settings.lengths.cutoff;
-        let long = |members: &[usize]| {
-            let mut held = members
-                .iter()
-                .copied()
-                .filter(|contig| self.lengths()[*contig] >= cutoff)
-                .collect::<Vec<_>>();
-            held.sort_unstable();
-            held
-        };
+        let long = |members: &[usize]| self.long(members.iter().copied());
         let given = given
             .bins
             .values()
@@ -261,7 +208,7 @@ impl RecoverEngine {
             .copied()
             .collect::<Vec<_>>();
         for chain in chains(&held) {
-            let first = at(&chain[0]).unwrap_or_default();
+            let first = at(&chain[0]).expect("chains hold only replicon contigs");
             for place in chain.iter().filter_map(at) {
                 groups[place] = first;
             }

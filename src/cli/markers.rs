@@ -106,7 +106,7 @@ pub struct Located {
 impl Databases {
     pub fn locate(&self) -> Result<Option<Located>> {
         let Some(directory) = &self.download_data else {
-            return Ok(crate::data_dir::remembered().map(|directory| Located {
+            return Ok(crate::data_dir::remembered()?.map(|directory| Located {
                 directory,
                 fetch: false,
             }));

@@ -13,13 +13,19 @@ fn record() -> Option<PathBuf> {
     Some(base.join("rosella").join("data_dir"))
 }
 
-pub fn remembered() -> Option<PathBuf> {
+pub fn remembered() -> Result<Option<PathBuf>> {
     if let Some(directory) = std::env::var_os(VARIABLE) {
-        return Some(PathBuf::from(directory));
+        return Ok(Some(PathBuf::from(directory)));
     }
-    let text = std::fs::read_to_string(record()?).ok()?;
+    let Some(path) = record() else {
+        return Ok(None);
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        read => read.with_context(|| format!("could not read {}", path.display()))?,
+    };
     let directory = text.trim();
-    (!directory.is_empty()).then(|| PathBuf::from(directory))
+    Ok((!directory.is_empty()).then(|| PathBuf::from(directory)))
 }
 
 pub fn remember(directory: &Path) -> Result<()> {

@@ -58,6 +58,13 @@ impl Bars {
         self.contamination * TIER_MULTIPLE
     }
 
+    pub fn counted(&self) -> crate::quality::Bars {
+        crate::quality::Bars {
+            completeness: self.at(0).completeness,
+            contamination: self.tier(),
+        }
+    }
+
     // What the run would report rather than what the pool would adopt. No contamination
     // ceiling: a genome whose markers duplicate reads over any ceiling whole or in pieces.
     pub fn reported(&self) -> Rung {

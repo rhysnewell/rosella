@@ -69,7 +69,7 @@ fn own_cut(shares: &[(usize, usize, f64)], finished: &HashSet<usize>) -> f64 {
         return ADRIFT;
     }
     own.sort_unstable_by(f64::total_cmp);
-    own[(FAMILY_ERROR * own.len() as f64) as usize].min(ADRIFT)
+    crate::quality::quantile(&own, FAMILY_ERROR).min(ADRIFT)
 }
 
 // Every bin holds a few odd pieces of its own that sit nearer other bins, at the rate the finished

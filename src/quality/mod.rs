@@ -43,6 +43,13 @@ pub fn edge_spread(sides: impl IntoIterator<Item = (f64, Vec<(usize, f64)>)>) ->
 
 pub const FAMILY_ERROR: f64 = 0.05;
 
+// Linear between the two nearest order statistics, type 7 of Hyndman and Fan (1996).
+pub fn quantile(sorted: &[f64], at: f64) -> f64 {
+    let position = at * sorted.len().saturating_sub(1) as f64;
+    let (below, above) = (position.floor() as usize, position.ceil() as usize);
+    sorted[below] + (sorted[above] - sorted[below]) * (position - below as f64)
+}
+
 pub fn upper_tail(k: u32, n: u32, p: f64) -> f64 {
     if p <= 0.0 {
         return 0.0;

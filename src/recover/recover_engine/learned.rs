@@ -146,7 +146,7 @@ fn train(
     let spans = {
         let _timer = crate::timing::scope("learned_windows");
         let windows = Windows::read(dir, &tables.coverage.sample_names)?;
-        windows.spans(&training.names, &training.lengths, settings.seeds.seed)?
+        windows.spans(&training.names, &training.lengths, settings.seed)?
     };
     Learned::train(&Inputs {
         assembly: &tables.assembly,
@@ -155,7 +155,7 @@ fn train(
         composition: training.composition.view(),
         coverage: training.coverage.view(),
         kmer_size: tables.tnf.kmer_size(),
-        seed: settings.seeds.seed,
+        seed: settings.seed,
         epochs: settings.epochs,
         patience: settings.patience,
         stretches: settings.stretches,
@@ -222,7 +222,7 @@ fn space_key(
         TRAINING_FLOOR.min(settings.lengths.cutoff).to_string(),
         format!("{:?}", settings.lengths.attach_floor),
         tables.tnf.kmer_size().to_string(),
-        settings.seeds.seed.to_string(),
+        settings.seed.to_string(),
         settings.epochs.to_string(),
         settings.patience.to_string(),
         settings.stretches.to_string(),
@@ -266,13 +266,6 @@ impl RecoverEngine {
         let labels = self.given_labels(&contigs[..long]);
         let tables = &self.tables;
         let training = training(tables, cutoff)?;
-        let families = match self.settings.table_marker_steps {
-            true => {
-                let carriers = self.quality.carriers(&training.rows);
-                coded(&self.quality, &training.rows, carriers)
-            }
-            false => Vec::new(),
-        };
         let learned = Labelled::train(&labelled::corpus::Inputs {
             assembly: &tables.assembly,
             names: &training.names,
@@ -280,11 +273,10 @@ impl RecoverEngine {
             composition: training.composition.view(),
             coverage: training.coverage.view(),
             labels: &labels,
-            families,
             halves: &tables.halves,
             halves_floor: 2 * cutoff,
             kmer_size: tables.tnf.kmer_size(),
-            seed: self.settings.seeds.seed,
+            seed: self.settings.seed,
             epochs: self.settings.epochs,
             patience: self.settings.patience,
             fast: self.settings.fast_train,

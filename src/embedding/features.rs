@@ -83,7 +83,7 @@ impl<'a> ContigFeatures<'a> {
     }
 
     pub fn bin_size(&self, indices: &[usize]) -> usize {
-        indices.iter().map(|index| self.lengths[*index]).sum()
+        crate::rows::bases(self.lengths, indices)
     }
 
     pub fn point(&self, index: usize) -> Point {

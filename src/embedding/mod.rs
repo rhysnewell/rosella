@@ -21,24 +21,14 @@ pub(crate) fn transpose<T: Copy + Default>(
     graph: &Graph,
     value: impl Fn(usize, usize) -> T,
 ) -> (Vec<usize>, Vec<T>) {
-    let nodes = graph.rows();
-    let mut starts = vec![0usize; nodes + 1];
-    for column in graph.indices() {
-        starts[*column as usize + 1] += 1;
-    }
-    for at in 0..nodes {
-        starts[at + 1] += starts[at];
-    }
-    let mut next = starts.clone();
-    let mut values = vec![T::default(); graph.indices().len()];
-    for row in 0..nodes {
+    let value = &value;
+    let pairs = (0..graph.rows()).flat_map(|row| {
         let start = graph.indptr().index(row);
-        for (offset, column) in row_of(graph, row).0.iter().enumerate() {
-            values[next[*column as usize]] = value(row, start + offset);
-            next[*column as usize] += 1;
-        }
-    }
-    (starts, values)
+        let columns = row_of(graph, row).0.iter().enumerate();
+        columns.map(move |(offset, column)| (*column as usize, value(row, start + offset)))
+    });
+    let keys = graph.indices().iter().map(|column| *column as usize);
+    crate::rows::grouped(graph.rows(), keys, pairs)
 }
 
 // `base_level` sizes its vectors by `graph.rows()` and indexes them by node id, so a slice has to

@@ -15,7 +15,7 @@ use crate::refine::dissolve::{MIN_RESCUE_CONTIGS, PoolView, RoundParams};
 impl RecoverEngine {
     pub(super) fn partition_all(&self, graph: &Graph, contigs: &[usize]) -> Result<Partitioning> {
         let seeds = (0..self.settings.cycle.partition_seeds)
-            .map(|step| self.settings.seeds.partition.wrapping_add(step as u64))
+            .map(|step| crate::defaults::PARTITION_SEED.wrapping_add(step as u64))
             .collect::<Vec<_>>();
         let ladder = self.partition_of(graph, contigs, self.settings.partition, true, &seeds)?;
         Ok(self.pick_partition(ladder, contigs))
@@ -38,25 +38,10 @@ impl RecoverEngine {
         if self.quality.learns_checkm() {
             self.learn_checkm(&ladder, contigs);
         }
-        let traced = self
-            .stages
-            .as_ref()
-            .map(|report| (report, report.next_pass()));
-        if let Some((report, pass)) = traced {
-            for (at, held) in ladder.iter().enumerate() {
-                let name = format!("pass{pass}_rung{at}_{}_s{}", held.arm.name(), held.seed);
-                report.partitioning(&name, held, contigs);
-            }
-        }
-        let (arms, combined) = self.with_judge(contigs, |judge| {
+        self.with_judge(contigs, |judge| {
             let arms = top_rungs_per_arm(ladder, judge);
-            let combined = combine(&arms, &vec![0; arms.len()], judge);
-            (arms, combined)
-        });
-        if let Some((report, pass)) = traced {
-            report.combined(&format!("pass{pass}"), &arms, &combined, contigs);
-        }
-        combined.partitioning
+            combine(&arms, &vec![0; arms.len()], judge)
+        })
     }
 
     // Rungs repeat most bins, so each distinct bin reads once.
@@ -123,7 +108,7 @@ impl RecoverEngine {
             contigs,
             self.settings.knn.neighbours,
             self.settings.knn.candidates,
-            self.settings.seeds.knn,
+            crate::defaults::KNN_SEED,
             KNN_ASSEMBLY,
         );
         let graph = features.graph_from_knn(contigs, &built);
@@ -183,7 +168,7 @@ impl RecoverEngine {
             &order,
             n_neighbours,
             self.settings.knn.candidates,
-            self.settings.seeds.knn,
+            crate::defaults::KNN_SEED,
             KNN_POOL,
         );
         (knn, order)
@@ -209,7 +194,7 @@ impl RecoverEngine {
             ordered_indices,
             kind,
             !round.ladder,
-            &[self.settings.seeds.partition],
+            &[crate::defaults::PARTITION_SEED],
         )?;
         if !round.ladder {
             results.truncate(1);

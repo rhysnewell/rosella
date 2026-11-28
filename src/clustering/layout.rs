@@ -75,26 +75,13 @@ impl Base {
     // A node on a self loop reads itself, so its own move marks it stale as the graph's rows do.
     pub(super) fn readers(&self) -> (Vec<usize>, Vec<u32>) {
         let nodes = self.level.len();
-        let mut starts = vec![0usize; nodes + 1];
-        for node in 0..nodes {
-            for (target, _) in self.level.neighbours(node) {
-                starts[target + 1] += 1;
-            }
-            starts[node + 1] += usize::from(self.looped[node]);
-        }
-        for at in 0..nodes {
-            starts[at + 1] += starts[at];
-        }
-        let mut next = starts.clone();
-        let mut readers = vec![0u32; starts[nodes]];
-        for node in 0..nodes {
+        let targets = |node: usize| {
             let targets = self.level.neighbours(node).map(|(target, _)| target);
-            for target in targets.chain(self.looped[node].then_some(node)) {
-                readers[next[target]] = node as u32;
-                next[target] += 1;
-            }
-        }
-        (starts, readers)
+            targets.chain(self.looped[node].then_some(node))
+        };
+        let pairs =
+            (0..nodes).flat_map(|node| targets(node).map(move |target| (target, node as u32)));
+        crate::rows::grouped(nodes, (0..nodes).flat_map(targets), pairs)
     }
 }
 

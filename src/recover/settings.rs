@@ -2,7 +2,6 @@ use crate::cli::RunArgs;
 use crate::clustering::graph_partition::Partition;
 use crate::embedding::{features::FeatureSettings, knn::KnnSettings, metrics::DistanceSettings};
 use crate::refine::rung::Bars;
-use crate::seeds::Seeds;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Lengths {
@@ -23,7 +22,7 @@ pub struct CycleSettings {
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub knn: KnnSettings,
-    pub seeds: Seeds,
+    pub seed: u64,
     pub bars: Bars,
     pub lengths: Lengths,
     pub partition: Partition,
@@ -34,25 +33,19 @@ pub struct Settings {
     pub stretches: usize,
     pub fast_train: bool,
     pub marker_steps: Option<f64>,
-    pub table_marker_steps: bool,
     pub gpu: bool,
     pub marker_cache: Option<std::path::PathBuf>,
     pub space_cache: Option<std::path::PathBuf>,
-    pub split_contamination: Option<f64>,
 }
 
 impl Settings {
-    pub fn of(args: &RunArgs, partition_seeds: usize, split_contamination: Option<f64>) -> Self {
+    pub fn of(args: &RunArgs, partition_seeds: usize) -> Self {
         Self {
             knn: KnnSettings {
                 neighbours: args.graph.n_neighbours,
                 candidates: args.graph.candidates(),
             },
-            seeds: Seeds {
-                seed: args.seeds.seed,
-                knn: crate::defaults::KNN_SEED,
-                partition: crate::defaults::PARTITION_SEED,
-            },
+            seed: args.seeds.seed,
             bars: Bars {
                 genome: crate::refine::rung::FALLBACK_GENOME,
                 completeness: args.rescue.min_completeness,
@@ -84,11 +77,9 @@ impl Settings {
             stretches: args.binning.stretches as usize,
             fast_train: args.binning.fast_train,
             marker_steps: (args.binning.marker_steps > 0.0).then_some(args.binning.marker_steps),
-            table_marker_steps: args.binning.table_marker_steps,
             gpu: args.binning.gpu,
             marker_cache: args.markers.marker_cache.as_ref().map(Into::into),
             space_cache: args.binning.space_cache.as_ref().map(Into::into),
-            split_contamination,
         }
     }
 

@@ -3,7 +3,6 @@ use std::ops::Range;
 
 use ndarray::Axis;
 
-use super::votes::{long_shares, with_long};
 use super::{Down, Proposal, Walked, best_bins, long_votes, merge};
 use crate::embedding::knn::KnnGraph;
 use crate::recover::recover_engine::RecoverEngine;
@@ -33,13 +32,10 @@ impl RecoverEngine {
         for (span, bar) in spans.iter().zip(bars) {
             let band = &down.order[span.clone()];
             let open = down.open(span.clone());
-            let (proposals, long, knn) = self.propose(&open, down, among);
+            let (proposals, knn) = self.propose(&open, down, among);
             let joined = joining(&proposals, *bar);
             walked.evidence.extend(self.marker_evidence(bins, &joined));
             walked.joins.extend(joined);
-            if self.stages.is_some() {
-                walked.votes.extend(with_long(proposals.clone(), long));
-            }
             held.push(Band {
                 first: proposals,
                 open,
@@ -123,12 +119,7 @@ impl RecoverEngine {
         );
     }
 
-    fn propose(
-        &self,
-        open: &[usize],
-        down: &Down,
-        among: &KnnGraph,
-    ) -> (Vec<Proposal>, Vec<f32>, KnnGraph) {
+    fn propose(&self, open: &[usize], down: &Down, among: &KnnGraph) -> (Vec<Proposal>, KnnGraph) {
         let first = down.long_graph.indices.nrows();
         let band = open.iter().map(|at| down.order[*at]).collect::<Vec<_>>();
         let nearest = self.nearest_long(down.long_graph, &band);
@@ -138,17 +129,13 @@ impl RecoverEngine {
             dists: among.dists.select(Axis(0), open),
         };
         let knn = merge(&nearest, &own, band.len(), |at| down.order[at]);
-        let long = match self.stages {
-            Some(_) => long_shares(&knn, first, down.bin_of),
-            None => Vec::new(),
-        };
         let proposals = band
             .into_iter()
             .zip(best_bins(&knn, long_votes(first, down.bin_of), |row| {
                 down.ballots.get(open[row])
             }))
             .collect();
-        (proposals, long, knn)
+        (proposals, knn)
     }
 }
 

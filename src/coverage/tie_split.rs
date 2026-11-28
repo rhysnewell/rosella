@@ -339,19 +339,14 @@ fn lay<'a>(mut ties: Ties, depth: &[f64], contigs: &'a Contigs) -> Pileup<'a> {
     let weights = (0..ties.ends.len())
         .flat_map(|at| shares(ties.read(at), Some(depth)))
         .collect::<Vec<_>>();
-    let mut starts = vec![0usize; contigs.lengths.len() + 1];
-    for hit in &ties.tied {
-        starts[hit.contig as usize + 1] += 1;
-    }
-    for contig in 0..contigs.lengths.len() {
-        starts[contig + 1] += starts[contig];
-    }
-    let mut order = vec![0u32; ties.tied.len()];
-    let mut next = starts.clone();
-    for (at, hit) in ties.tied.iter().enumerate() {
-        order[next[hit.contig as usize]] = at as u32;
-        next[hit.contig as usize] += 1;
-    }
+    let (starts, order) = crate::rows::grouped(
+        contigs.lengths.len(),
+        ties.tied.iter().map(|hit| hit.contig as usize),
+        ties.tied
+            .iter()
+            .enumerate()
+            .map(|(at, hit)| (hit.contig as usize, at as u32)),
+    );
     ties.unique.sort_by_key(|hit| hit.contig);
 
     let mut pileup = Pileup::new(contigs);

@@ -1,4 +1,5 @@
 use noodles_sam::alignment::record::cigar::op::Kind;
+use noodles_sam::record::Cigar;
 
 // Aligners trim a few bases off a read's end, so an exit is a read leaving within this of the
 // contig's end. 50 and 200 gave the same bridges on CAMI III gold assemblies.
@@ -41,17 +42,11 @@ impl Piece {
     }
 
     pub fn parsed(start: usize, cigar: &str, reverse: bool) -> Option<Self> {
-        let mut ops = Vec::new();
-        let mut length = 0usize;
-        for byte in cigar.bytes() {
-            match byte {
-                b'0'..=b'9' => length = length * 10 + usize::from(byte - b'0'),
-                _ => {
-                    ops.push((kind(byte)?, length));
-                    length = 0;
-                }
-            }
-        }
+        let ops = Cigar::new(cigar.as_bytes())
+            .iter()
+            .map(|op| op.map(|op| (op.kind(), op.len())))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
         Some(Self::of(start, ops, reverse))
     }
 
@@ -74,19 +69,4 @@ pub fn bridges(one: &Piece, one_length: usize, other: &Piece, other_length: usiz
     first.read[1] <= second.read[0] + END_SLOP
         && first.exits(first_length)[1]
         && second.exits(second_length)[0]
-}
-
-fn kind(byte: u8) -> Option<Kind> {
-    Some(match byte {
-        b'M' => Kind::Match,
-        b'I' => Kind::Insertion,
-        b'D' => Kind::Deletion,
-        b'N' => Kind::Skip,
-        b'S' => Kind::SoftClip,
-        b'H' => Kind::HardClip,
-        b'P' => Kind::Pad,
-        b'=' => Kind::SequenceMatch,
-        b'X' => Kind::SequenceMismatch,
-        _ => return None,
-    })
 }

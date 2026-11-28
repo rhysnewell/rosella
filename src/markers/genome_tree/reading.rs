@@ -17,16 +17,6 @@ use crate::markers::{Annotator, Reading};
 const LEAST_UNIQUE: usize = 10;
 const MOST_MULTI: usize = 10;
 
-fn owners(bins: &[&[usize]]) -> HashMap<usize, Vec<usize>> {
-    let mut owners = HashMap::<usize, Vec<usize>>::new();
-    for (slot, contigs) in bins.iter().enumerate() {
-        for contig in *contigs {
-            owners.entry(*contig).or_default().push(slot);
-        }
-    }
-    owners
-}
-
 // CheckM1 searches each bin alone, so each bin's rows are read as their own table.
 fn by_bin(
     table: &str,
@@ -128,7 +118,7 @@ impl Annotator {
             .flat_map(|bin| bin.iter().copied())
             .collect::<BTreeSet<_>>();
         let called = Called::over(&self.assembly, names, &contigs, folder.path())?;
-        let owners = owners(bins);
+        let owners = crate::rows::holders(bins.iter().copied());
         let chosen = data.choose(&called, &owners, bins)?;
         let mut by_set = BTreeMap::<&str, Vec<usize>>::new();
         for (slot, held) in chosen.iter().enumerate() {

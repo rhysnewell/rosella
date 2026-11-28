@@ -83,7 +83,7 @@ pub(super) fn edge_weight_total(graph: &Graph) -> f64 {
 }
 
 // Self loops are dropped so the degree convention matches `label_propagation` and
-// `Level::from_graph`, which both skip them.
+// `layout::base_level_in`, which both skip them.
 pub fn node_degrees(graph: &Graph) -> Vec<f64> {
     (0..graph.rows())
         .map(|row| {

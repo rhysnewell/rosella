@@ -22,7 +22,7 @@ fn median_replacement(contig_lengths: &[usize], kmer_size: usize) -> f64 {
         .map(|length| detection_limit(*length, kmer_size))
         .collect::<Vec<_>>();
     deltas.sort_by(f64::total_cmp);
-    deltas[deltas.len() / 2]
+    crate::quality::quantile(&deltas, 0.5)
 }
 
 pub fn clr(table: &mut Array2<f64>, contig_lengths: &[usize], kmer_size: usize) -> Result<()> {

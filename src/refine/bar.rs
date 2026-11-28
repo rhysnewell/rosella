@@ -18,9 +18,6 @@ pub fn should_split(
     max_bin_size: usize,
     thresholds: &Thresholds,
 ) -> Option<Trigger> {
-    if lengths.len() < MIN_SPLIT_CONTIGS {
-        return None;
-    }
     if bin_size >= max_bin_size || over_budget {
         return Some(Trigger::Forced);
     }
