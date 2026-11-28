@@ -136,7 +136,7 @@ fn annotate(
     set: &MarkerSet,
     sequences: bool,
 ) -> Result<(cache::Rows, Sequenced)> {
-    let rules = annotator.rules;
+    let span = annotator.fragment_span;
 
     let directory = tempfile::tempdir()?;
     let hmm = directory.path().join("markers.hmm");
@@ -186,7 +186,7 @@ fn annotate(
         let _timer = crate::timing::scope("search");
         // CheckM reads this table for the models both panels share, so it reports down to
         // CheckM's lowest bar as well.
-        let floor = fragments::floor(&bars, rules.fragment_span).min(set.checkm.floor());
+        let floor = fragments::floor(&bars, span).min(set.checkm.floor());
         match &proteins {
             Some(proteins) => hmmer_engine::search(&hmm, proteins, floor, "single copy markers")?,
             None => String::new(),
@@ -195,7 +195,7 @@ fn annotate(
     let hits = {
         let _timer = crate::timing::scope("fragments");
         let cut = |protein: usize| called.get(protein).is_some_and(orfs::Orf::partial);
-        let (hits, rescued) = fragments::called(&table, &bars, rules.fragment_span, cut);
+        let (hits, rescued) = fragments::called(&table, &bars, span, cut);
         debug!("Markers from cut genes: {rescued}");
         hits
     };
@@ -214,7 +214,7 @@ fn annotate(
     debug!("Marker contigs: {carriers} of {}", walked.names.len());
     if let (Some(panel), Some(proteins)) = (&annotator.panel, &proteins) {
         let _timer = crate::timing::scope("eukaryote panels");
-        let found = panel.search(proteins, &called, set, rules.fragment_span)?;
+        let found = panel.search(proteins, &called, set, span)?;
         debug!("Eukaryote panels: {} hits", found.len());
         for (contig, hit) in found {
             per_contig[contig].push(hit);

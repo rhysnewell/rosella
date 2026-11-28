@@ -1,13 +1,20 @@
 use std::collections::{BTreeSet, HashSet};
 
-struct Package<'a> {
-    name: &'a str,
-    version: &'a str,
-    text: String,
+pub struct Package<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub source: &'a str,
+    pub checksum: &'a str,
     dependencies: Vec<&'a str>,
 }
 
-fn packages(lock: &str) -> Vec<Package<'_>> {
+impl Package<'_> {
+    fn text(&self) -> String {
+        [self.name, self.version, self.source, self.checksum].join(" ")
+    }
+}
+
+pub fn packages(lock: &str) -> Vec<Package<'_>> {
     lock.split("[[package]]")
         .skip(1)
         .map(|block| {
@@ -29,9 +36,8 @@ fn packages(lock: &str) -> Vec<Package<'_>> {
             Package {
                 name: field("name = "),
                 version: field("version = "),
-                text: ["name = ", "version = ", "source = ", "checksum = "]
-                    .map(field)
-                    .join(" "),
+                source: field("source = "),
+                checksum: field("checksum = "),
                 dependencies,
             }
         })
@@ -78,7 +84,7 @@ pub fn locked(lock: &str, manifest: &str, crates: &HashSet<String>) -> Vec<Strin
         })
         .map(str::to_string);
     kept.into_iter()
-        .map(|at| packages[at].text.clone())
+        .map(|at| packages[at].text())
         .chain(asked)
         .collect()
 }

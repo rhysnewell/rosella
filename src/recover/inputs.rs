@@ -67,9 +67,7 @@ pub fn read_inputs(args: &RunArgs, settings: &Settings, origin: &Origin) -> Resu
     let data = args.markers.data.locate()?;
     let annotator = Annotator {
         assembly: args.assembly.clone(),
-        rules: crate::markers::MarkerRules {
-            fragment_span: args.markers.marker_fragment_span,
-        },
+        fragment_span: args.markers.marker_fragment_span,
         cache: settings.marker_cache.clone(),
         content: tables.content,
         proteins: None,

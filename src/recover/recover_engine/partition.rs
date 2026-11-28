@@ -9,6 +9,7 @@ use crate::embedding::{Graph, KNN_ASSEMBLY, KNN_POOL, features::ContigFeatures, 
 use crate::progress::{self, Stage};
 use crate::recover::ladder::{Judge, combine, top_rungs_per_arm};
 use crate::recover::recover_engine::RecoverEngine;
+use crate::recover::recover_engine::weight::positioned;
 use crate::refine::dissolve::{MIN_RESCUE_CONTIGS, PoolView, RoundParams};
 
 impl RecoverEngine {
@@ -44,7 +45,7 @@ impl RecoverEngine {
         if let Some((report, pass)) = traced {
             for (at, held) in ladder.iter().enumerate() {
                 let name = format!("pass{pass}_rung{at}_{}_s{}", held.arm.name(), held.seed);
-                report.partitioning(&name, held, contigs, &self.tables.coverage.contig_names);
+                report.partitioning(&name, held, contigs);
             }
         }
         let (arms, combined) = self.with_judge(contigs, |judge| {
@@ -53,8 +54,7 @@ impl RecoverEngine {
             (arms, combined)
         });
         if let Some((report, pass)) = traced {
-            let names = &self.tables.coverage.contig_names;
-            report.combined(&format!("pass{pass}"), &arms, &combined, contigs, names);
+            report.combined(&format!("pass{pass}"), &arms, &combined, contigs);
         }
         combined.partitioning
     }
@@ -65,10 +65,7 @@ impl RecoverEngine {
             .iter()
             .flat_map(|partitioning| partitioning.cluster_map.values())
             .collect::<HashSet<_>>();
-        let bins = distinct
-            .into_iter()
-            .map(|positions| positions.iter().map(|at| contigs[*at]).collect::<Vec<_>>())
-            .collect::<Vec<_>>();
+        let bins = positioned(distinct.into_iter(), contigs);
         self.quality
             .learn_checkm(bins.iter().map(Vec::as_slice), self.settings.bars.quality());
     }
@@ -99,13 +96,7 @@ impl RecoverEngine {
                 let outliers = (0..contigs.len())
                     .filter(|at| !binned.contains(at))
                     .collect();
-                Partitioning {
-                    cluster_map,
-                    outliers,
-                    score: None,
-                    arm: self.settings.partition,
-                    seed: self.settings.seeds.partition,
-                }
+                self.unscored(cluster_map, outliers)
             })
             .collect()
     }

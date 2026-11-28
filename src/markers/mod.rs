@@ -43,21 +43,6 @@ pub(crate) const MODELS_DIGEST: u64 = 0x4450_ed1f_c859_1b55;
 
 const DOMAINS: [&str; 2] = ["bac", "ar"];
 
-// A marker gene cut by a contig end is still that marker gene, but two halves of one gene on
-// two contigs are not two copies, so presence and duplication read different columns.
-#[derive(Clone, Copy, Debug)]
-pub struct MarkerRules {
-    pub fragment_span: f64,
-}
-
-impl Default for MarkerRules {
-    fn default() -> Self {
-        Self {
-            fragment_span: fragments::DEFAULT_SPAN,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 struct Tally {
     complete: u32,

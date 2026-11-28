@@ -28,7 +28,7 @@ impl RecoverEngine {
             piece: settings.bars.piece(),
             max_bin_size: settings.lengths.max_bin,
             knn: settings.knn,
-            max_retries: settings.cycle.refine_rounds,
+            refine: settings.cycle.refine,
             seeds: settings.seeds,
             max_contamination: settings.split_contamination,
             partition: settings.partition,

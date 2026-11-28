@@ -4,7 +4,7 @@ use crate::clustering::clusterer::Partitioning;
 use crate::progress::{self, Stage};
 use crate::recover::ladder::combine;
 use crate::recover::recover_engine::RecoverEngine;
-use crate::recover::recover_engine::weight::{Settled, Worth};
+use crate::recover::recover_engine::weight::Settled;
 use crate::refine::splitter::Refined;
 
 pub const PARTITION: &str = "partition";
@@ -21,32 +21,19 @@ impl RecoverEngine {
         self.quality.learn_multicopy(own());
         let voters = (0..arms.len()).collect::<Vec<_>>();
         let partitioning = self.contest("contest", &arms, &voters, contigs);
-        let (weight, graph, knn) = self.weighed(&partitioning, contigs)?;
+        let weighed = self.weighed(&partitioning, contigs)?;
         self.learn_multicopy(&partitioning, contigs);
-        Ok(Settled {
-            graph,
-            knn,
-            worth: Worth {
-                kept: self.pass_worth(&partitioning, contigs),
-                spread: 0.0,
-            },
-            partitioning,
-            weight,
-            parked: contigs[long..].to_vec(),
-        })
+        Ok(self.settled(partitioning, weighed, contigs, long))
     }
 
     // The refine cycle reads markers alone, which cannot see a genome's own marker-free contigs,
     // so its bins go back to the vote beside every offered set.
     pub(super) fn revote(&self, refined: &mut Refined, contigs: &[usize]) {
         let long = &contigs[..self.long_end(contigs)];
-        let mut arms = vec![Partitioning {
-            cluster_map: std::mem::take(&mut refined.bins),
-            outliers: std::mem::take(&mut refined.unbinned),
-            score: None,
-            arm: self.settings.partition,
-            seed: self.settings.seeds.partition,
-        }];
+        let mut arms = vec![self.unscored(
+            std::mem::take(&mut refined.bins),
+            std::mem::take(&mut refined.unbinned),
+        )];
         arms.extend(self.candidate_arms(long));
         // The run's own finished set speaks with the bins refined from it, not as one more binner.
         let voters = std::iter::once(0)
@@ -72,8 +59,7 @@ impl RecoverEngine {
         let combined = self.with_judge(contigs, |judge| combine(arms, voters, judge));
         progress::done(&bar);
         if let Some(report) = &self.stages {
-            let names = &self.tables.coverage.contig_names;
-            report.combined(name, arms, &combined, contigs, names);
+            report.combined(name, arms, &combined, contigs);
         }
         combined.partitioning
     }

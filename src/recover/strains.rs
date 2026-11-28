@@ -6,7 +6,7 @@ use crate::embedding::features::ContigFeatures;
 use crate::embedding::metrics::AggregateMetric;
 use crate::markers::replicon::DEPTH_FLOOR;
 use crate::quality::Scorer;
-use crate::recover::coherence::Coherence;
+use crate::recover::coherence::{Coherence, centre, logs};
 use crate::recover::fold::HOST;
 use crate::refine::bin_stats::centroid;
 
@@ -19,34 +19,10 @@ pub struct Depths<'a> {
 }
 
 impl Depths<'_> {
-    fn logs(&self, contig: usize) -> Vec<f64> {
-        self.depths
-            .row(contig)
-            .iter()
-            .map(|depth| (depth + DEPTH_FLOOR).ln())
-            .collect()
-    }
-
-    fn centre(&self, contigs: &[usize]) -> Vec<f64> {
-        let total = contigs
-            .iter()
-            .map(|contig| self.lengths[*contig])
-            .sum::<usize>() as f64;
-        let mut mean = vec![0.0; self.depths.ncols()];
-        for contig in contigs {
-            let weight = self.lengths[*contig] as f64 / total;
-            for (sum, log) in mean.iter_mut().zip(self.logs(*contig)) {
-                *sum += weight * log;
-            }
-        }
-        mean
-    }
-
     fn fit(&self, contig: usize, centre: &[f64], coherence: &Coherence) -> f64 {
         let length = self.lengths[contig] as f64;
         let spread = coherence.spread(self.lengths[contig]);
-        self.logs(contig)
-            .iter()
+        logs(contig, self.depths)
             .zip(centre)
             .zip(spread)
             .enumerate()
@@ -127,10 +103,8 @@ fn oriented(
     let differences = pairs
         .iter()
         .map(|(a, b)| {
-            depths
-                .logs(*a)
-                .iter()
-                .zip(depths.logs(*b))
+            logs(*a, depths.depths)
+                .zip(logs(*b, depths.depths))
                 .map(|(x, y)| x - y)
                 .collect::<Vec<_>>()
         })
@@ -146,7 +120,10 @@ fn oriented(
         .collect::<Vec<_>>();
     for _ in 0..ROUNDS {
         let (high, low): (Vec<_>, Vec<_>) = pairs.iter().copied().unzip();
-        let (high, low) = (depths.centre(&high), depths.centre(&low));
+        let (high, low) = (
+            centre(&high, depths.depths, depths.lengths),
+            centre(&low, depths.depths, depths.lengths),
+        );
         let fit = |contig, centre: &[f64]| depths.fit(contig, centre, coherence);
         let next = pairs
             .iter()

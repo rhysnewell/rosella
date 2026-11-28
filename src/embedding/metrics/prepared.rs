@@ -318,22 +318,6 @@ impl PreparedAggregate {
         })
     }
 
-    pub fn device_knn(&self, k: usize) -> Option<KnnGraph> {
-        let rows = self.tnf_variance.len();
-        if !self.on_device(rows * rows) {
-            return None;
-        }
-        self.searched_on_device(rows, &(0..rows).collect::<Vec<_>>(), k)
-    }
-
-    pub fn device_nearest(&self, first: usize, k: usize) -> Option<KnnGraph> {
-        let rows = self.tnf_variance.len();
-        if !self.on_device(first * (rows - first)) {
-            return None;
-        }
-        self.searched_on_device(first, &(first..rows).collect::<Vec<_>>(), k)
-    }
-
     pub fn device_exact(&self, base: usize, queries: &[usize], k: usize) -> Option<KnnGraph> {
         if !self.on_device(base * queries.len()) {
             return None;

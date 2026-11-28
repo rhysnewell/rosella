@@ -59,11 +59,7 @@ impl RecoverEngine {
             seed: passes[kept].seed,
         };
         if let Some(report) = &self.stages {
-            let names = &self.tables.coverage.contig_names;
-            for (at, pass) in passes.iter().enumerate() {
-                report.partitioning(&format!("passes_offered{at}"), pass, contigs, names);
-            }
-            report.partitioning("passes_combined", &contested, contigs, names);
+            report.contest("passes", passes, &contested, contigs);
         }
         contested
     }

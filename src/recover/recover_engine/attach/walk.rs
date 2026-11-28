@@ -64,16 +64,7 @@ impl RecoverEngine {
         held: &[Band],
         walked: &mut Walked,
     ) {
-        let eukaryotic = self
-            .quality
-            .eukaryotic(
-                bins.values().map(Vec::as_slice),
-                self.settings.bars.quality(),
-            )
-            .into_iter()
-            .zip(bins.keys())
-            .filter_map(|(called, bin)| called.then_some(*bin))
-            .collect::<HashSet<_>>();
+        let eukaryotic = self.eukaryotic_bins(bins);
         let mut placed = walked
             .joins
             .iter()

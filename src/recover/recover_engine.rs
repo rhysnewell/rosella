@@ -29,7 +29,6 @@ mod tables;
 mod weight;
 
 use bin_writer::Published;
-use tables::Scoring;
 use weight::Settled;
 
 pub const UNBINNED: &str = "unbinned";
@@ -148,18 +147,19 @@ impl RecoverEngine {
             quality.count_in_place();
         }
         quality.count_sparse_as_presence();
+        let stages = args
+            .reports
+            .stages
+            .as_deref()
+            .map(|directory| StageReport::create(directory, tables.coverage.contig_names.clone()))
+            .transpose()?;
         let mut engine = Self {
             tables,
             annotator,
             quality,
             settings,
             reports: args.reports.clone(),
-            stages: args
-                .reports
-                .stages
-                .as_deref()
-                .map(StageReport::create)
-                .transpose()?,
+            stages,
             recovers: !candidates.is_empty() && !origin.finished(),
             given,
             candidates,
@@ -180,15 +180,15 @@ impl RecoverEngine {
             self.recover_own(&all_contigs)?;
         }
         let (published, floor) = self.binned(&all_contigs)?;
-        let scoring = Scoring::of(&published, &self.prefix);
+        let labelled = tables::labelled(&published, &self.prefix);
 
         let written = {
             let _timer = crate::timing::scope("write");
             self.write_clusters(&published, floor)?
         };
-        self.write_tables(&scoring, &written)?;
+        self.write_tables(&labelled, &written)?;
         if !self.candidates.is_empty()
-            && let Err(error) = self.write_sources(&scoring)
+            && let Err(error) = self.write_sources(&labelled)
         {
             warn!("Bin sources: {error}");
         }
@@ -215,7 +215,7 @@ impl RecoverEngine {
         let (published, _) = self.binned(contigs)?;
         let own = BinSet {
             name: OWN.to_string(),
-            bins: Scoring::of(&published, &self.prefix).into_bins(),
+            bins: tables::labelled(&published, &self.prefix),
         };
         held.set_message(format!("{} bins", own.bins.len()));
         progress::done(&held);
@@ -289,19 +289,34 @@ impl RecoverEngine {
         self.tables.features(&self.settings.features)
     }
 
+    fn eukaryotic_bins(
+        &self,
+        bins: &std::collections::BTreeMap<usize, Vec<usize>>,
+    ) -> HashSet<usize> {
+        self.quality
+            .eukaryotic(
+                bins.values().map(Vec::as_slice),
+                self.settings.bars.quality(),
+            )
+            .into_iter()
+            .zip(bins.keys())
+            .filter_map(|(called, bin)| called.then_some(*bin))
+            .collect()
+    }
+
     fn lengths(&self) -> &[usize] {
         &self.tables.coverage.contig_lengths
     }
 
     fn trace_partition(&self, name: &str, held: &Partitioning, contigs: &[usize]) {
         if let Some(report) = &self.stages {
-            report.partitioning(name, held, contigs, &self.tables.coverage.contig_names);
+            report.partitioning(name, held, contigs);
         }
     }
 
     fn trace_bins(&self, name: &str, bins: &std::collections::BTreeMap<usize, Vec<usize>>) {
         if let Some(report) = &self.stages {
-            report.bins(name, bins, &self.tables.coverage.contig_names);
+            report.bins(name, bins);
         }
     }
 

@@ -7,8 +7,7 @@ use log::{debug, warn};
 use crate::external::hmmer_engine;
 use crate::markers::Annotator;
 use crate::markers::called::Called;
-use crate::markers::fragments::cutoffs;
-use crate::markers::hmm_table::{self, Hits};
+use crate::markers::fragments::{self, Bar, Bars, cutoffs};
 
 mod cache;
 
@@ -84,7 +83,7 @@ impl Families {
 
 pub struct Viruses {
     models: Vec<u8>,
-    bars: HashMap<String, (f64, f64)>,
+    bars: Bars,
     floor: f64,
     families: Families,
 }
@@ -95,7 +94,7 @@ impl Viruses {
         let mut table = String::new();
         flate2::read::GzDecoder::new(TABLE_GZ).read_to_string(&mut table)?;
         let bars = gathering(std::str::from_utf8(&models)?);
-        let floor = hmm_table::floor(bars.values().copied(), 1.0);
+        let floor = fragments::floor(&bars, 1.0);
         Ok(Self {
             models,
             bars,
@@ -123,7 +122,11 @@ impl Viruses {
             None => String::new(),
         };
         let mut found = HashMap::<usize, Vec<String>>::new();
-        for (protein, best) in gathered(&table, &self.bars) {
+        let gathered = fragments::best(&table, &self.bars, |domain, bar| {
+            (domain.sequence_score >= bar.sequence && domain.score >= bar.domain)
+                .then_some(domain.sequence_score)
+        });
+        for (protein, best) in gathered {
             if let Some((contig, _)) = called.home(protein) {
                 found.entry(contig).or_default().push(best.model);
             }
@@ -138,38 +141,19 @@ impl Viruses {
     }
 }
 
-fn gathering(models: &str) -> HashMap<String, (f64, f64)> {
-    let mut bars = HashMap::new();
+fn gathering(models: &str) -> Bars {
+    let mut bars = Bars::new();
     let mut name = None;
     for line in models.lines() {
         if let Some(rest) = line.strip_prefix("NAME") {
             name = Some(rest.trim().to_string());
-        } else if let Some(found) = line.strip_prefix("GA ").and_then(cutoffs)
+        } else if let Some((sequence, domain)) = line.strip_prefix("GA ").and_then(cutoffs)
             && let Some(name) = name.take()
         {
-            bars.insert(name, found);
+            bars.insert(name, Bar { sequence, domain });
         }
     }
     bars
-}
-
-fn gathered(table: &str, bars: &HashMap<String, (f64, f64)>) -> Hits {
-    let mut best = Hits::new();
-    for domain in hmm_table::domains(table) {
-        let Some((sequence, single)) = bars.get(domain.model) else {
-            continue;
-        };
-        if domain.sequence_score >= *sequence && domain.score >= *single {
-            hmm_table::keep_best(
-                &mut best,
-                domain.protein,
-                domain.model,
-                domain.sequence_score,
-                domain.reach,
-            );
-        }
-    }
-    best
 }
 
 impl Annotator {

@@ -11,6 +11,7 @@ mod place;
 mod reading;
 mod relatives;
 
+pub(super) use fetch::archive;
 pub use nodes::{Chosen, Tree, parse_newick};
 pub use place::References;
 pub use relatives::Relatives;

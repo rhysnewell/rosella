@@ -44,42 +44,29 @@ fn main() {
     println!("cargo:rustc-env=ROSELLA_BUILD_COMMIT={stamp}");
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    let lock = std::fs::read_to_string("Cargo.lock").unwrap_or_default();
     let digests = training::digests(
         Path::new("src"),
         &TRAINING,
         &OUTSIDE,
         Path::new("src/learned/device"),
-        &std::fs::read_to_string("Cargo.lock").unwrap_or_default(),
+        &lock,
         &std::fs::read_to_string("Cargo.toml").unwrap_or_default(),
     );
     println!("cargo:rustc-env=ROSELLA_TRAINING_DIGEST={}", digests.host);
     println!("cargo:rustc-env=ROSELLA_DEVICE_DIGEST={}", digests.device);
-    println!("cargo:rustc-env=ROSELLA_GENE_CALLER={}", gene_caller());
+    println!("cargo:rustc-env=ROSELLA_GENE_CALLER={}", gene_caller(&lock));
     println!(
         "cargo:rustc-env=ROSELLA_STROBEALIGN_VERSION={}",
-        strobealign()
+        locked(&lock, "strobealign").map_or("unknown", |package| package.version)
     );
     minimap2();
 }
 
-fn strobealign() -> String {
-    let lock = std::fs::read_to_string("Cargo.lock").unwrap_or_default();
-    package(&lock, "strobealign")
-        .and_then(|package| field(package, "version = "))
-        .unwrap_or_else(|| "unknown".to_string())
-}
-
-fn package<'a>(lock: &'a str, name: &str) -> Option<&'a str> {
-    let wanted = format!("name = \"{name}\"");
-    lock.split("[[package]]")
-        .find(|package| package.lines().any(|line| line == wanted))
-}
-
-fn field(package: &str, key: &str) -> Option<String> {
-    package
-        .lines()
-        .find_map(|line| line.strip_prefix(key))
-        .map(|value| value.trim_matches('"').to_string())
+fn locked<'a>(lock: &'a str, name: &str) -> Option<training::lock::Package<'a>> {
+    training::lock::packages(lock)
+        .into_iter()
+        .find(|package| package.name == name)
 }
 
 // A space comes out of these, so its key hashes only the code they reach. Kernels sit under the
@@ -232,15 +219,16 @@ fn minimap2() {
 
 // The marker annotation only changes when the gene caller does, so the cache key reads the
 // locked frugal. A registry source is one string for every version, so it cannot carry that.
-fn gene_caller() -> String {
-    let lock = std::fs::read_to_string("Cargo.lock").unwrap_or_default();
-    let Some(package) = package(&lock, "frugal") else {
+fn gene_caller(lock: &str) -> String {
+    let Some(package) = locked(lock, "frugal") else {
         return "unknown".to_string();
     };
-    let version = field(package, "version = ").unwrap_or_default();
-    match field(package, "checksum = ").or_else(|| field(package, "source = ")) {
-        Some(stamp) => format!("{version}+{stamp}"),
-        None if version.is_empty() => "unknown".to_string(),
-        None => format!("{version}+"),
+    let stamp = [package.checksum, package.source]
+        .into_iter()
+        .find(|stamp| !stamp.is_empty());
+    match stamp {
+        Some(stamp) => format!("{}+{stamp}", package.version),
+        None if package.version.is_empty() => "unknown".to_string(),
+        None => format!("{}+", package.version),
     }
 }

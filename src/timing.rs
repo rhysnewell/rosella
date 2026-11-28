@@ -229,6 +229,13 @@ pub fn stages_path(directory: &Path, sample: &str) -> PathBuf {
 
 // A rerun replaces only the stage it repeats, so depth remade from a kept BAM keeps the
 // mapping's row.
+pub fn timed<T>(path: &Path, stage: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    let watch = Stopwatch::start();
+    let done = run()?;
+    record(path, &watch.row(stage))?;
+    Ok(done)
+}
+
 pub fn record(path: &Path, row: &str) -> Result<()> {
     let stage = row.split('\t').next().unwrap_or_default();
     let kept = match std::fs::read_to_string(path) {

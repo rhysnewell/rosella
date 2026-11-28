@@ -9,12 +9,14 @@ use needletail::parser::{LineEnding, write_fasta};
 
 use super::checkm::Counted;
 use super::panels::Panel;
-use super::{ContigMarkers, MarkerAnnotation, MarkerRules, cache};
+use super::{ContigMarkers, MarkerAnnotation, cache};
 
 #[derive(Clone)]
 pub struct Annotator {
     pub assembly: String,
-    pub rules: MarkerRules,
+    // A marker gene cut by a contig end is still that marker gene, but two halves of one gene on
+    // two contigs are not two copies, so presence and duplication read different columns.
+    pub fragment_span: f64,
     pub cache: Option<PathBuf>,
     pub content: Option<u64>,
     pub proteins: Option<PathBuf>,
@@ -29,7 +31,7 @@ impl Annotator {
             &self.assembly,
             self.content,
             floor,
-            self.rules.fragment_span,
+            self.fragment_span,
             self.panel.as_deref().map(Panel::fingerprint),
         )
     }

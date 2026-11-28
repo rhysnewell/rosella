@@ -19,7 +19,7 @@ use crate::external::minimap2::minimap2;
 use crate::external::provenance::{mapped_alike, seeded_alike, write_bam};
 use crate::external::strobealign::{self, STROBEALIGN};
 use crate::report_sink::pending_beside;
-use crate::timing::{self, Stopwatch, stages_path};
+use crate::timing::{self, stages_path};
 
 pub struct Mapper<'a> {
     assembly: &'a str,
@@ -256,10 +256,7 @@ impl<'a> Mapper<'a> {
     }
 
     fn timed<T>(&self, set: &Reads, stage: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
-        let watch = Stopwatch::start();
-        let done = run()?;
-        timing::record(&stages_path(self.depth, set.name()), &watch.row(stage))?;
-        Ok(done)
+        timing::timed(&stages_path(self.depth, set.name()), stage, run)
     }
 
     // The BAM stays in mapper order with every equally good hit, so the depth pass can split a

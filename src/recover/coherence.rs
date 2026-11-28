@@ -16,14 +16,14 @@ fn octave(length: usize) -> usize {
     (length.max(FIRST_OCTAVE) / FIRST_OCTAVE).ilog2() as usize
 }
 
-fn logs(contig: usize, depths: ArrayView2<'_, f64>) -> impl Iterator<Item = f64> + '_ {
+pub(crate) fn logs(contig: usize, depths: ArrayView2<'_, f64>) -> impl Iterator<Item = f64> + '_ {
     depths
         .index_axis_move(Axis(0), contig)
         .into_iter()
         .map(|depth| (depth + DEPTH_FLOOR).ln())
 }
 
-fn centre(members: &[usize], depths: ArrayView2<f64>, lengths: &[usize]) -> Vec<f64> {
+pub(crate) fn centre(members: &[usize], depths: ArrayView2<f64>, lengths: &[usize]) -> Vec<f64> {
     let mut mean = vec![0.0; depths.ncols()];
     let total = members.iter().map(|contig| lengths[*contig]).sum::<usize>() as f64;
     for contig in members {

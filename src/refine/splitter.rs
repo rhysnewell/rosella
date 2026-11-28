@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use log::debug;
 use rayon::prelude::*;
@@ -22,7 +22,7 @@ pub struct RefineSettings {
     pub piece: usize,
     pub max_bin_size: usize,
     pub knn: KnnSettings,
-    pub max_retries: usize,
+    pub refine: bool,
     pub seeds: Seeds,
     pub max_contamination: Option<f64>,
     pub partition: Partition,
@@ -41,6 +41,7 @@ struct Judges<'a> {
 }
 
 struct Round<'t> {
+    stats: &'t BTreeMap<usize, BinStats>,
     thresholds: &'t Thresholds,
     eligible: usize,
 }
@@ -56,8 +57,6 @@ pub struct Refiner<'a> {
     settings: RefineSettings,
     judges: Judges<'a>,
     refined: Refined,
-    cached: BTreeMap<usize, BinStats>,
-    survived: HashSet<usize>,
     next_bin_id: usize,
 }
 
@@ -84,8 +83,6 @@ impl<'a> Refiner<'a> {
                 unbinned,
                 splits: 0,
             },
-            cached: BTreeMap::new(),
-            survived: HashSet::new(),
             next_bin_id,
         }
     }
@@ -96,72 +93,42 @@ impl<'a> Refiner<'a> {
     }
 
     pub fn run(mut self) -> Refined {
-        // Zero rounds means no refinement, so no result is reported for work that never ran.
-        if self.settings.max_retries == 0 {
+        if !self.settings.refine {
             return self.refined;
         }
-
-        let mut total = Tally::default();
-        for round in 0..self.settings.max_retries {
-            let thresholds = self.refresh_stats();
-            let pending = self
-                .refined
-                .bins
-                .keys()
-                .copied()
-                .filter(|bin_id| !self.survived.contains(bin_id))
-                .collect::<Vec<_>>();
-            let eligible = pending
-                .iter()
-                .filter(|bin_id| {
-                    bisect::eligible(
-                        &self.features,
-                        &self.refined.bins[bin_id],
-                        self.settings.piece,
-                    )
-                })
-                .count();
-            let context = Round {
-                thresholds: &thresholds,
-                eligible,
-            };
-            // Proposing is the whole embed pipeline per bin and reads nothing another bin
-            // writes, so it fans out. Applying stays in bin order, which is what fixes the ids.
-            let progress = crate::progress::hold(crate::progress::counted(
-                crate::progress::Stage::RefiningBins,
-                pending.len() as u64,
-            ));
-            progress.set_message(format!("round {}", round + 1));
-            let proposals = pending
-                .par_iter()
-                .map(|bin_id| {
-                    let proposal = self.propose(*bin_id, &context);
-                    progress.inc(1);
-                    proposal
-                })
-                .collect::<Vec<_>>();
-            crate::progress::done(&progress);
-            let mut tally = Tally::default();
-            let mut split_this_round = 0;
-            for (bin_id, proposal) in pending.into_iter().zip(proposals) {
-                if self.apply(bin_id, proposal, &mut tally) {
-                    split_this_round += 1;
-                } else {
-                    self.survived.insert(bin_id);
-                }
-            }
-
-            debug!(
-                "Refine round {}: {} splits (refused: {})",
-                round, split_this_round, tally.rejections
-            );
-            debug!("Split levels: {}", describe_levels(&thresholds));
-            debug!("Bar reached by: {}", tally.triggers);
-            total.rejections.merge(&tally.rejections);
-            total.triggers.merge(&tally.triggers);
-            self.refined.splits += split_this_round;
-            if split_this_round == 0 {
-                break;
+        let stats = self.bin_stats();
+        let thresholds = Thresholds::from_bins(stats.values());
+        let pending = self.refined.bins.keys().copied().collect::<Vec<_>>();
+        let eligible = self
+            .refined
+            .bins
+            .values()
+            .filter(|bin| bisect::eligible(&self.features, bin, self.settings.piece))
+            .count();
+        let context = Round {
+            stats: &stats,
+            thresholds: &thresholds,
+            eligible,
+        };
+        // Proposing is the whole embed pipeline per bin and reads nothing another bin
+        // writes, so it fans out. Applying stays in bin order, which is what fixes the ids.
+        let progress = crate::progress::hold(crate::progress::counted(
+            crate::progress::Stage::RefiningBins,
+            pending.len() as u64,
+        ));
+        let proposals = pending
+            .par_iter()
+            .map(|bin_id| {
+                let proposal = self.propose(*bin_id, &context);
+                progress.inc(1);
+                proposal
+            })
+            .collect::<Vec<_>>();
+        crate::progress::done(&progress);
+        let mut tally = Tally::default();
+        for (bin_id, proposal) in pending.into_iter().zip(proposals) {
+            if self.apply(bin_id, proposal, &mut tally) {
+                self.refined.splits += 1;
             }
         }
         debug!(
@@ -170,37 +137,23 @@ impl<'a> Refiner<'a> {
             self.refined.bins.len(),
             self.refined.unbinned.len()
         );
-        debug!("Splits refused: {}", total.rejections);
-        debug!("Bar reached by: {}", total.triggers);
+        debug!("Splits refused: {}", tally.rejections);
+        debug!("Split levels: {}", describe_levels(&thresholds));
+        debug!("Bar reached by: {}", tally.triggers);
         self.refined
     }
 
-    // Statistics for every bin, since the levels a bin is judged against are a quantile over
-    // all of them. Bins that have not changed keep the figures they already had.
-    fn refresh_stats(&mut self) -> Thresholds {
+    // Every bin, since the levels a bin is judged against are a quantile over all of them.
+    fn bin_stats(&self) -> BTreeMap<usize, BinStats> {
+        let _timer = crate::timing::scope("bin_stats");
         let seed = self.settings.seeds.seed;
-        let missing = self
-            .refined
+        self.refined
             .bins
-            .iter()
-            .filter(|(bin_id, _)| !self.cached.contains_key(bin_id))
-            .map(|(bin_id, indices)| (*bin_id, indices.as_slice()))
-            .collect::<Vec<_>>();
-
-        {
-            let _timer = crate::timing::scope("bin_stats");
-            let fresh = missing
-                .par_iter()
-                .filter_map(|(bin_id, indices)| {
-                    bin_stats(&self.features, indices, seed).map(|stats| (*bin_id, stats))
-                })
-                .collect::<Vec<_>>();
-            self.cached.extend(fresh);
-        }
-        let bins = &self.refined.bins;
-        self.cached.retain(|bin_id, _| bins.contains_key(bin_id));
-
-        Thresholds::from_bins(self.cached.values())
+            .par_iter()
+            .filter_map(|(bin_id, indices)| {
+                bin_stats(&self.features, indices, seed).map(|stats| (*bin_id, stats))
+            })
+            .collect()
     }
 
     fn apply(&mut self, bin_id: usize, proposal: Proposal, tally: &mut Tally) -> bool {
@@ -230,12 +183,7 @@ impl<'a> Refiner<'a> {
         };
 
         self.refined.bins.remove(&bin_id);
-        self.cached.remove(&bin_id);
-        // A piece's figures were measured to accept the cut, so the next round reads them back.
-        for (sub_bin, stats) in outcome.kept.into_iter().zip(outcome.stats) {
-            if let Some(stats) = stats {
-                self.cached.insert(self.next_bin_id, stats);
-            }
+        for sub_bin in outcome.kept {
             self.refined.bins.insert(self.next_bin_id, sub_bin);
             self.next_bin_id += 1;
         }

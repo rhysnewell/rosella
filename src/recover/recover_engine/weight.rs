@@ -87,12 +87,22 @@ impl RecoverEngine {
     ) -> Result<Settled> {
         let long = self.long_end(contigs);
         let partitioning = self.given_long(bins, long);
-        let (weight, graph, knn) = self.weighed(&partitioning, contigs)?;
+        let weighed = self.weighed(&partitioning, contigs)?;
         let given = || partitioning.cluster_map.values().map(Vec::as_slice);
         self.quality
             .learn_checkm(given(), self.settings.bars.quality());
         self.quality.learn_multicopy(given());
-        Ok(Settled {
+        Ok(self.settled(partitioning, weighed, contigs, long))
+    }
+
+    pub(super) fn settled(
+        &self,
+        partitioning: Partitioning,
+        (weight, graph, knn): (Option<f64>, Graph, KnnGraph),
+        contigs: &[usize],
+        long: usize,
+    ) -> Settled {
+        Settled {
             graph,
             knn,
             worth: Worth {
@@ -102,7 +112,21 @@ impl RecoverEngine {
             partitioning,
             weight,
             parked: contigs[long..].to_vec(),
-        })
+        }
+    }
+
+    pub(super) fn unscored(
+        &self,
+        cluster_map: BTreeMap<usize, Vec<usize>>,
+        outliers: Vec<usize>,
+    ) -> Partitioning {
+        Partitioning {
+            cluster_map,
+            outliers,
+            score: None,
+            arm: self.settings.partition,
+            seed: self.settings.seeds.partition,
+        }
     }
 
     pub(super) fn weighed(
@@ -120,23 +144,18 @@ impl RecoverEngine {
 
     // Rows run long first, so every row under `long` is a contig the partition would take.
     fn given_long(&self, bins: &BTreeMap<usize, Vec<usize>>, long: usize) -> Partitioning {
-        Partitioning {
-            cluster_map: bins
-                .iter()
-                .filter_map(|(bin, members)| {
-                    let held = members
-                        .iter()
-                        .copied()
-                        .filter(|contig| *contig < long)
-                        .collect::<Vec<_>>();
-                    (!held.is_empty()).then_some((*bin, held))
-                })
-                .collect(),
-            outliers: Vec::new(),
-            score: None,
-            arm: self.settings.partition,
-            seed: self.settings.seeds.partition,
-        }
+        let cluster_map = bins
+            .iter()
+            .filter_map(|(bin, members)| {
+                let held = members
+                    .iter()
+                    .copied()
+                    .filter(|contig| *contig < long)
+                    .collect::<Vec<_>>();
+                (!held.is_empty()).then_some((*bin, held))
+            })
+            .collect();
+        self.unscored(cluster_map, Vec::new())
     }
 
     pub(super) fn given_labels(&self, contigs: &[usize]) -> Vec<Vec<usize>> {
@@ -296,11 +315,7 @@ impl RecoverEngine {
     }
 
     pub(super) fn learn_multicopy(&self, partitioning: &Partitioning, contigs: &[usize]) {
-        let bins = partitioning
-            .cluster_map
-            .values()
-            .map(|members| members.iter().map(|at| contigs[*at]).collect::<Vec<_>>())
-            .collect::<Vec<_>>();
+        let bins = positioned(partitioning.cluster_map.values(), contigs);
         self.quality.learn_multicopy(bins.iter().map(Vec::as_slice));
     }
 
@@ -419,4 +434,12 @@ impl RecoverEngine {
 
 fn rows(table: &ndarray::Array2<f64>, at: impl Iterator<Item = usize>) -> Vec<&[f64]> {
     at.map(|row| row_slice(table, row)).collect()
+}
+
+pub(super) fn positioned<'a>(
+    bins: impl Iterator<Item = &'a Vec<usize>>,
+    contigs: &[usize],
+) -> Vec<Vec<usize>> {
+    bins.map(|positions| positions.iter().map(|at| contigs[*at]).collect())
+        .collect()
 }

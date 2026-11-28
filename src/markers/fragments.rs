@@ -88,7 +88,7 @@ pub fn floor(bars: &Bars, min_span: f64) -> f64 {
     )
 }
 
-fn best(table: &str, bars: &Bars, score: impl Fn(&Domain, &Bar) -> Option<f64>) -> Hits {
+pub(super) fn best(table: &str, bars: &Bars, score: impl Fn(&Domain, &Bar) -> Option<f64>) -> Hits {
     let mut best = Hits::new();
     for domain in hmm_table::domains(table) {
         let Some(score) = bars.get(domain.model).and_then(|bar| score(&domain, bar)) else {

@@ -123,8 +123,9 @@ impl<'a> ContigFeatures<'a> {
         let metric = self.prepared(indices);
         let k = self.knn_size(indices.len(), n_neighbours);
         let k_searched = k.min(indices.len().saturating_sub(1)).max(1);
+        let rows = (0..indices.len()).collect::<Vec<_>>();
         metric
-            .device_knn(k_searched)
+            .device_exact(rows.len(), &rows, k_searched)
             .unwrap_or_else(|| build_knn_with(indices.len(), k, candidates, seed, &metric))
     }
 

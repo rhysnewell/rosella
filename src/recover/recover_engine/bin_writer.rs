@@ -172,13 +172,7 @@ impl RecoverEngine {
             }
             kept
         });
-        let eukaryotes = self
-            .quality
-            .eukaryotic(bins.values().map(Vec::as_slice), bars)
-            .into_iter()
-            .zip(bins.keys())
-            .filter_map(|(eukaryotic, bin)| eukaryotic.then_some(*bin))
-            .collect::<HashSet<_>>();
+        let eukaryotes = self.eukaryotic_bins(&bins);
         if !eukaryotes.is_empty() {
             debug!("Eukaryotic bins: {}", eukaryotes.len());
         }

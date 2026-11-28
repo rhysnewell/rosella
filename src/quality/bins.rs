@@ -10,10 +10,11 @@ use needletail::parser::{LineEnding, write_fasta};
 
 use crate::cli::ScoreArgs;
 use crate::cli::markers::checkm_lineage;
-use crate::markers::{Annotator, MarkerRules};
+use crate::markers::Annotator;
 use crate::quality::bases::Bases;
 use crate::quality::report::{Bin, Scored};
 
+#[derive(Default)]
 struct Layout {
     names: Vec<String>,
     lengths: Vec<usize>,
@@ -23,12 +24,7 @@ struct Layout {
 
 // A contig named in two bins is called once and counted in both.
 fn read_bins(paths: &[PathBuf], contigs: &Path) -> Result<Layout> {
-    let mut held = Layout {
-        names: Vec::new(),
-        lengths: Vec::new(),
-        bases: HashMap::new(),
-        bins: BTreeMap::new(),
-    };
+    let mut held = Layout::default();
     let mut index = HashMap::new();
     let mut sink = BufWriter::new(std::fs::File::create(contigs)?);
     for path in paths {
@@ -79,7 +75,7 @@ pub fn run_score(args: &ScoreArgs) -> Result<()> {
     let data = args.data.locate()?;
     let annotator = Annotator {
         assembly: contigs.to_string_lossy().into_owned(),
-        rules: MarkerRules::default(),
+        fragment_span: crate::markers::fragments::DEFAULT_SPAN,
         cache: None,
         content: None,
         proteins: args.proteins.as_ref().map(PathBuf::from),

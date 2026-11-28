@@ -1,4 +1,4 @@
-mod lock;
+pub mod lock;
 mod reach;
 mod tokens;
 mod units;

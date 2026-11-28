@@ -11,34 +11,19 @@ use crate::quality::report::{Bin, Scored};
 pub const ORIGINS_FILE: &str = "replicon_origins.tsv";
 pub const STRAYS_FILE: &str = "bridge_strays.tsv";
 
-pub(super) struct Scoring {
-    bins: Vec<(String, Vec<usize>)>,
-}
-
-impl Scoring {
-    pub(super) fn bins(&self) -> &[(String, Vec<usize>)] {
-        &self.bins
-    }
-
-    pub(super) fn into_bins(self) -> Vec<(String, Vec<usize>)> {
-        self.bins
-    }
-
-    pub(super) fn of(published: &Published, prefix: &str) -> Self {
-        let bins = published
-            .bins
-            .iter()
-            .map(|(bin, contigs)| (published.genome(*bin).label(prefix), contigs.clone()))
-            .chain(
-                published
-                    .replicon_bins()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(at, contigs)| (Target::Replicon(at + 1).label(prefix), contigs)),
-            )
-            .collect();
-        Self { bins }
-    }
+pub(super) fn labelled(published: &Published, prefix: &str) -> Vec<(String, Vec<usize>)> {
+    published
+        .bins
+        .iter()
+        .map(|(bin, contigs)| (published.genome(*bin).label(prefix), contigs.clone()))
+        .chain(
+            published
+                .replicon_bins()
+                .into_iter()
+                .enumerate()
+                .map(|(at, contigs)| (Target::Replicon(at + 1).label(prefix), contigs)),
+        )
+        .collect()
 }
 
 impl RecoverEngine {
@@ -48,10 +33,13 @@ impl RecoverEngine {
 
     // Written from the bins that are written out, not from the refiner's last pass, so the
     // tables and the assignments never describe different partitions.
-    pub(super) fn write_tables(&self, scoring: &Scoring, written: &Written) -> Result<()> {
+    pub(super) fn write_tables(
+        &self,
+        labelled: &[(String, Vec<usize>)],
+        written: &Written,
+    ) -> Result<()> {
         let names = &self.tables.coverage.contig_names;
-        let members = scoring
-            .bins
+        let members = labelled
             .iter()
             .map(|(_, contigs)| contigs.as_slice())
             .collect::<Vec<_>>();
@@ -69,8 +57,7 @@ impl RecoverEngine {
                 warn!("CheckM lineage sets: {error}");
                 vec![None; members.len()]
             });
-        let bins = scoring
-            .bins
+        let bins = labelled
             .iter()
             .zip(strain)
             .zip(lineages)
@@ -92,7 +79,7 @@ impl RecoverEngine {
             warn!("Quality tables: {error}");
         }
         if let Err(error) = crate::recover::abundance::write(
-            &scoring.bins,
+            labelled,
             &self.tables.coverage,
             &directory.join(crate::recover::abundance::ABUNDANCE_FILE),
         ) {

@@ -13,14 +13,16 @@ use crate::recover::ladder::Combined;
 pub struct StageReport {
     directory: PathBuf,
     passes: AtomicUsize,
+    names: Vec<String>,
 }
 
 impl StageReport {
-    pub fn create(directory: &Path) -> Result<Self> {
+    pub fn create(directory: &Path, names: Vec<String>) -> Result<Self> {
         std::fs::create_dir_all(directory)?;
         Ok(Self {
             directory: directory.to_path_buf(),
             passes: AtomicUsize::new(0),
+            names,
         })
     }
 
@@ -28,18 +30,25 @@ impl StageReport {
         self.passes.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub fn partitioning(
-        &self,
-        name: &str,
-        held: &Partitioning,
-        contigs: &[usize],
-        names: &[String],
-    ) {
+    pub fn partitioning(&self, name: &str, held: &Partitioning, contigs: &[usize]) {
         let rows = held
             .cluster_map
             .iter()
             .flat_map(|(bin, members)| members.iter().map(move |at| (*bin, contigs[*at])));
-        self.write(name, rows, names);
+        self.write(name, rows);
+    }
+
+    pub fn contest(
+        &self,
+        name: &str,
+        arms: &[Partitioning],
+        chosen: &Partitioning,
+        contigs: &[usize],
+    ) {
+        for (at, held) in arms.iter().enumerate() {
+            self.partitioning(&format!("{name}_offered{at}"), held, contigs);
+        }
+        self.partitioning(&format!("{name}_combined"), chosen, contigs);
     }
 
     pub fn combined(
@@ -48,20 +57,13 @@ impl StageReport {
         arms: &[Partitioning],
         combined: &Combined,
         contigs: &[usize],
-        names: &[String],
     ) {
-        for (at, held) in arms.iter().enumerate() {
-            self.partitioning(&format!("{name}_offered{at}"), held, contigs, names);
-        }
-        self.partitioning(
-            &format!("{name}_combined"),
-            &combined.partitioning,
-            contigs,
-            names,
-        );
+        self.contest(name, arms, &combined.partitioning, contigs);
         let offers = combined.offers.iter().enumerate().map(|(at, offer)| {
             let arms = offer.arms.iter().map(usize::to_string).collect::<Vec<_>>();
-            let first = offer.first.map_or("", |at| names[contigs[at]].as_str());
+            let first = offer
+                .first
+                .map_or("", |at| self.names[contigs[at]].as_str());
             format!(
                 "{at}\t{}\t{first}\t{}\t{:.2}\t{:.2}\t{:.2}\t{}\t{:?}",
                 arms.join(","),
@@ -91,15 +93,15 @@ impl StageReport {
         );
     }
 
-    pub fn bins(&self, name: &str, bins: &BTreeMap<usize, Vec<usize>>, names: &[String]) {
+    pub fn bins(&self, name: &str, bins: &BTreeMap<usize, Vec<usize>>) {
         let rows = bins
             .iter()
             .flat_map(|(bin, members)| members.iter().map(move |contig| (*bin, *contig)));
-        self.write(name, rows, names);
+        self.write(name, rows);
     }
 
-    fn write(&self, name: &str, rows: impl Iterator<Item = (usize, usize)>, names: &[String]) {
-        let lines = rows.map(|(bin, contig)| format!("{}\t{bin}", names[contig]));
+    fn write(&self, name: &str, rows: impl Iterator<Item = (usize, usize)>) {
+        let lines = rows.map(|(bin, contig)| format!("{}\t{bin}", self.names[contig]));
         self.table(name, "contig\tbin", lines);
     }
 

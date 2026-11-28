@@ -15,7 +15,7 @@ use crate::refine::{bisect, peel};
 impl Refiner<'_> {
     pub(super) fn propose(&self, bin_id: usize, round: &Round) -> Proposal {
         let indices = &self.refined.bins[&bin_id];
-        let Some(stats) = self.cached.get(&bin_id) else {
+        let Some(stats) = round.stats.get(&bin_id) else {
             return Proposal::TooFewContigs;
         };
         let lengths = self.features.contig_lengths(indices);
@@ -129,12 +129,9 @@ impl Refiner<'_> {
             .map(|contig| vec![contig])
             .collect::<Vec<_>>();
         let keeps = self.keeps_a_genome(&peel.rest, &kept);
-        let mut pieces = kept.iter().map(|_| None).collect::<Vec<_>>();
         kept.push(peel.rest);
-        pieces.push(Some(rest));
         keeps.then_some(SplitOutcome {
             kept,
-            stats: pieces,
             unbinned: Vec::new(),
         })
     }
@@ -200,8 +197,7 @@ impl Refiner<'_> {
             return Err(SplitRejection::NotTighter);
         }
 
-        let outcome =
-            self.place_leftovers(kept, pieces, spare, round.thresholds.quantile[AGGREGATE]);
+        let outcome = self.place_leftovers(kept, spare, round.thresholds.quantile[AGGREGATE]);
         if !self.stands(&outcome) {
             return Err(SplitRejection::Shredded);
         }
@@ -248,29 +244,19 @@ impl Refiner<'_> {
     fn place_leftovers(
         &self,
         mut kept: Vec<Vec<usize>>,
-        mut pieces: Vec<Option<BinStats>>,
         spare: Vec<usize>,
         level: f64,
     ) -> SplitOutcome {
-        let spared = self.stats_of(&spare);
-        let holds_together = spared
-            .as_ref()
+        let holds_together = self
+            .stats_of(&spare)
             .is_some_and(|stats| stats.mean[AGGREGATE] < level);
-
-        if holds_together {
-            kept.push(spare);
-            pieces.push(spared);
-            return SplitOutcome {
-                kept,
-                stats: pieces,
-                unbinned: Vec::new(),
-            };
-        }
-
-        SplitOutcome {
-            kept,
-            stats: pieces,
-            unbinned: spare,
-        }
+        let unbinned = match holds_together {
+            true => {
+                kept.push(spare);
+                Vec::new()
+            }
+            false => spare,
+        };
+        SplitOutcome { kept, unbinned }
     }
 }

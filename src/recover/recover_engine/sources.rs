@@ -6,7 +6,6 @@ use anyhow::Result;
 
 use super::RecoverEngine;
 use super::offered::PARTITION;
-use super::tables::Scoring;
 
 pub const SOURCES_FILE: &str = "bin_sources.tsv";
 pub const ENSEMBLE_FILE: &str = "ensemble_info.tsv";
@@ -17,7 +16,7 @@ struct Match {
 }
 
 impl RecoverEngine {
-    pub(super) fn write_sources(&self, scoring: &Scoring) -> Result<()> {
+    pub(super) fn write_sources(&self, labelled: &[(String, Vec<usize>)]) -> Result<()> {
         let lengths = self.lengths();
         let owners = self
             .candidates
@@ -46,7 +45,7 @@ impl RecoverEngine {
             .collect::<String>();
         writeln!(sink, "bin\tcontigs\tbp\torigin\torigin_jaccard{columns}")?;
         let mut credit = HashMap::<&str, (usize, usize)>::new();
-        for (name, contigs) in scoring.bins() {
+        for (name, contigs) in labelled {
             let bp = contigs.iter().map(|contig| lengths[*contig]).sum::<usize>();
             let matches = owners
                 .iter()

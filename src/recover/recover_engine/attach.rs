@@ -176,8 +176,9 @@ impl RecoverEngine {
         let indices = (0..first).chain(band.iter().copied()).collect::<Vec<_>>();
         let prepared = self.features().prepared(&indices);
         let k = knn.indices.ncols();
+        let queries = (first..indices.len()).collect::<Vec<_>>();
         prepared
-            .device_nearest(first, k.min(first).max(1))
+            .device_exact(first, &queries, k.min(first).max(1))
             .unwrap_or_else(|| {
                 nearest_in(
                     knn,

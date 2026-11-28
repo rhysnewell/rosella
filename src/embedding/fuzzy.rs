@@ -2,8 +2,8 @@ use ndarray::ArrayView2;
 use rayon::prelude::*;
 use sprs::CsMatI;
 
-use crate::embedding::Graph;
 use crate::embedding::knn::KnnGraph;
+use crate::embedding::{Graph, row_of};
 
 // McInnes, Healy & Melville (2018), section 3.1, for the graph alone and not the layout.
 
@@ -129,9 +129,9 @@ fn memberships(points: usize, knn: &KnnGraph, width: usize, sigmas: &[f32], rhos
 }
 
 fn at(graph: &Graph, row: usize, column: u32) -> f32 {
-    let (start, end) = (graph.indptr().index(row), graph.indptr().index(row + 1));
-    match graph.indices()[start..end].binary_search(&column) {
-        Ok(found) => graph.data()[start + found],
+    let (columns, values) = row_of(graph, row);
+    match columns.binary_search(&column) {
+        Ok(found) => values[found],
         Err(_) => 0.0,
     }
 }
@@ -147,13 +147,10 @@ fn union(graph: &Graph) -> Graph {
     let rows = (0..points)
         .into_par_iter()
         .map(|point| {
-            let (start, end) = (graph.indptr().index(point), graph.indptr().index(point + 1));
+            let (columns, values) = row_of(graph, point);
             let incoming = &incoming[starts[point]..starts[point + 1]];
-            let mut row = Vec::with_capacity(end - start + incoming.len());
-            for (column, forward) in graph.indices()[start..end]
-                .iter()
-                .zip(&graph.data()[start..end])
-            {
+            let mut row = Vec::with_capacity(columns.len() + incoming.len());
+            for (column, forward) in columns.iter().zip(values) {
                 let back = at(graph, *column as usize, point as u32);
                 let value = forward + back - forward * back;
                 if value != 0.0 {

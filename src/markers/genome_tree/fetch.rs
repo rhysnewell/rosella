@@ -31,6 +31,15 @@ const REFERENCES_ENTRY: &str = "genome_tree/genome_tree_full.refpkg/genome_tree.
 const PHYLO_ENTRY: &str = "hmms/phylo.hmm";
 const MODELS_ENTRY: &str = "hmms/checkm.hmm";
 const PFAM_ENTRY: &str = "pfam/Pfam-A.hmm.dat";
+const ENTRIES: [&str; 7] = [
+    METADATA_ENTRY,
+    MISSING_ENTRY,
+    TREE_ENTRY,
+    REFERENCES_ENTRY,
+    PHYLO_ENTRY,
+    MODELS_ENTRY,
+    PFAM_ENTRY,
+];
 
 pub fn complete(folder: &Path) -> bool {
     FILES.iter().all(|file| folder.join(file).exists())
@@ -43,11 +52,7 @@ pub fn fetch(directory: &Path) -> Result<()> {
     let staging = tempfile::tempdir_in(directory)?;
     let folder = staging.path().join(RELEASE);
     std::fs::create_dir(&folder)?;
-    let body = ureq::get(&url)
-        .call()
-        .with_context(|| format!("could not fetch {url}"))?
-        .into_body();
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(body.into_reader()));
+    let mut archive = archive(&url)?;
     let mut pruning = Pruning::default();
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -61,6 +66,16 @@ pub fn fetch(directory: &Path) -> Result<()> {
         Err(_) if complete(&target) => Ok(()),
         Err(error) => Err(error).with_context(|| format!("could not fill {}", target.display())),
     }
+}
+
+pub fn archive(url: &str) -> Result<tar::Archive<impl Read>> {
+    let body = ureq::get(url)
+        .call()
+        .with_context(|| format!("could not fetch {url}"))?
+        .into_body();
+    Ok(tar::Archive::new(flate2::read::GzDecoder::new(
+        body.into_reader(),
+    )))
 }
 
 struct Row {
@@ -123,15 +138,8 @@ fn renamed(block: &str) -> Option<(String, String)> {
 
 impl Pruning {
     fn take(&mut self, path: &str, entry: &mut impl Read, folder: &Path) -> Result<()> {
-        let entry_name = match path {
-            METADATA_ENTRY => METADATA_ENTRY,
-            MISSING_ENTRY => MISSING_ENTRY,
-            TREE_ENTRY => TREE_ENTRY,
-            REFERENCES_ENTRY => REFERENCES_ENTRY,
-            PHYLO_ENTRY => PHYLO_ENTRY,
-            MODELS_ENTRY => MODELS_ENTRY,
-            PFAM_ENTRY => PFAM_ENTRY,
-            _ => return Ok(()),
+        let Some(&entry_name) = ENTRIES.iter().find(|wanted| **wanted == path) else {
+            return Ok(());
         };
         self.seen.insert(entry_name);
         match entry_name {
@@ -230,15 +238,7 @@ impl Pruning {
     }
 
     fn finish(self, folder: &Path) -> Result<()> {
-        for wanted in [
-            METADATA_ENTRY,
-            MISSING_ENTRY,
-            TREE_ENTRY,
-            REFERENCES_ENTRY,
-            PHYLO_ENTRY,
-            MODELS_ENTRY,
-            PFAM_ENTRY,
-        ] {
+        for wanted in ENTRIES {
             if !self.seen.contains(wanted) {
                 bail!("the CheckM archive holds no {wanted}");
             }

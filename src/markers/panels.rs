@@ -1,7 +1,7 @@
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use log::info;
 
 use super::fragments::{self, Bar, Bars};
@@ -122,13 +122,9 @@ fn download(directory: &Path, name: &str) -> Result<()> {
     let url = format!("{SOURCE}/{folder}.{RELEASE}.tar.gz");
     info!("Eukaryote panels: fetching {url}");
     let staging = tempfile::tempdir_in(directory)?;
-    let body = ureq::get(&url)
-        .call()
-        .with_context(|| format!("could not fetch {url}"))?
-        .into_body();
     let hmms = Path::new(&folder).join(HMMS);
     let kept = [CUTOFFS, "dataset.cfg"].map(|file| Path::new(&folder).join(file));
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(body.into_reader()));
+    let mut archive = super::genome_tree::archive(&url)?;
     for entry in archive.entries()? {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
