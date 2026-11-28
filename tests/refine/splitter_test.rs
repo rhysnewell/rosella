@@ -143,7 +143,7 @@ fn settings() -> RefineSettings {
             neighbours: 100,
             candidates: rosella::embedding::knn::candidates(100),
         },
-        max_retries: 5,
+        refine: true,
         seeds: Seeds {
             knn: 42,
             seed: 42,
