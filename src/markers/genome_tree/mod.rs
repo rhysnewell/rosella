@@ -28,8 +28,7 @@ pub struct Data {
     references: References,
     profiles: Vec<place::Profile>,
     phylo: Panel,
-    models: String,
-    clans: String,
+    base: Panel,
     relatives: Relatives,
 }
 
@@ -57,38 +56,31 @@ impl Data {
                 references.width()
             );
         }
-        let models = read(fetch::MODELS)?;
-        let clans = read(fetch::CLANS)?;
+        let base = Panel::of_models(&read(fetch::MODELS)?, &read(fetch::CLANS)?);
         let names = profiles.iter().map(|profile| profile.name.as_str());
-        let phylo = panel("phylo", names, &models, &clans);
-        let relatives = Relatives::parse(&models, &clans);
+        let phylo = panel(&base, "phylo", names);
+        let relatives = Relatives::of(&base);
         Ok(Self {
             folder: folder.to_path_buf(),
             tree,
             references,
             profiles,
             phylo,
-            models,
-            clans,
+            base,
             relatives,
         })
     }
 
     fn panel<'a>(&self, name: &str, models: impl IntoIterator<Item = &'a str>) -> Panel {
-        panel(name, models, &self.models, &self.clans)
+        panel(&self.base, name, models)
     }
 }
 
 // Each bin is scored on its own pruned groups, so the panel needs only the models.
-fn panel<'a>(
-    name: &str,
-    models: impl IntoIterator<Item = &'a str>,
-    table: &str,
-    clans: &str,
-) -> Panel {
+fn panel<'a>(base: &Panel, name: &str, models: impl IntoIterator<Item = &'a str>) -> Panel {
     let mut sets = String::from("set\tpanel\tmodel\tgroup\n");
     for model in models {
         sets.push_str(&format!("{name}\tcheckm\t{model}\t0\n"));
     }
-    Panel::parse(&sets, table, clans, |_| None)
+    base.clone().with_sets(&sets, |_| None)
 }

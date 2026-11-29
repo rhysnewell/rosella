@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fmt::Display;
+use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
@@ -31,8 +32,13 @@ fn or_na<T: Display>(value: Option<T>) -> String {
     value.map_or_else(|| "NA".to_string(), |held| held.to_string())
 }
 
-fn sink(path: &Path) -> Result<BufWriter<std::fs::File>> {
-    Ok(BufWriter::new(std::fs::File::create(path)?))
+fn written(path: &Path, fill: impl FnOnce(&mut BufWriter<&File>) -> Result<()>) -> Result<()> {
+    crate::report_sink::write_atomically(path, |file| {
+        let mut sink = BufWriter::new(file);
+        fill(&mut sink)?;
+        sink.flush()?;
+        Ok(())
+    })
 }
 
 fn panel_header(panel: &str) -> String {
@@ -77,47 +83,47 @@ impl Scored<'_> {
     }
 
     fn write_quality(&self, bins: &[Bin], path: &Path) -> Result<()> {
-        let mut sink = sink(path)?;
-        writeln!(
-            sink,
-            "bin\tcontigs\tbp\tset\tgtdb_completeness\tgtdb_contamination\t\
-             checkm_lineage\tcheckm_completeness\tcheckm_contamination\tcheckm_strain_heterogeneity\t{}\t{}\t\
-             n50\tlongest_contig\tmean_contig_length\tambiguous_bases\tgc\tgc_std\t\
-             genes\tcoding_density\tmean_gene_length",
-            panel_header(GTDB),
-            panel_header(CHECKM),
-        )?;
-        for bin in bins {
-            let held = self.markers.score(bin.contigs);
-            let readings = self.markers.readings(bin.contigs);
-            let chosen = readings
-                .as_ref()
-                .and_then(|(chosen, sets)| sets.get(*chosen));
-            let lineage = bin.checkm.as_ref();
-            let checkm = lineage
-                .map(|held| &held.reading)
-                .or(chosen.and_then(|reading| reading.checkm.as_ref()));
-            let lineage = lineage.map_or("NA", |held| held.name.as_str());
-            let checkm_quality = match checkm {
-                Some(read) => format!("{:.2}\t{:.2}", read.completeness, read.contamination),
-                None => "NA\tNA".to_string(),
-            };
-            let (bp, fields) = self.bin_fields(bin.contigs);
+        written(path, |sink| {
             writeln!(
                 sink,
-                "{}\t{}\t{bp}\t{}\t{:.2}\t{:.2}\t{lineage}\t{checkm_quality}\t{}\t{}\t{}\t{fields}",
-                bin.name,
-                bin.contigs.len(),
-                self.markers.set_name(held.set),
-                held.completeness,
-                held.contamination,
-                or_na(bin.strain.map(|strain| format!("{strain:.2}"))),
-                panel_fields(chosen.map(|reading| &reading.gtdb)),
-                panel_fields(checkm),
+                "bin\tcontigs\tbp\tset\tgtdb_completeness\tgtdb_contamination\t\
+                 checkm_lineage\tcheckm_completeness\tcheckm_contamination\tcheckm_strain_heterogeneity\t{}\t{}\t\
+                 n50\tlongest_contig\tmean_contig_length\tambiguous_bases\tgc\tgc_std\t\
+                 genes\tcoding_density\tmean_gene_length",
+                panel_header(GTDB),
+                panel_header(CHECKM),
             )?;
-        }
-        sink.flush()?;
-        Ok(())
+            for bin in bins {
+                let held = self.markers.score(bin.contigs);
+                let readings = self.markers.readings(bin.contigs);
+                let chosen = readings
+                    .as_ref()
+                    .and_then(|(chosen, sets)| sets.get(*chosen));
+                let lineage = bin.checkm.as_ref();
+                let checkm = lineage
+                    .map(|held| &held.reading)
+                    .or(chosen.and_then(|reading| reading.checkm.as_ref()));
+                let lineage = lineage.map_or("NA", |held| held.name.as_str());
+                let checkm_quality = match checkm {
+                    Some(read) => format!("{:.2}\t{:.2}", read.completeness, read.contamination),
+                    None => "NA\tNA".to_string(),
+                };
+                let (bp, fields) = self.bin_fields(bin.contigs);
+                writeln!(
+                    sink,
+                    "{}\t{}\t{bp}\t{}\t{:.2}\t{:.2}\t{lineage}\t{checkm_quality}\t{}\t{}\t{}\t{fields}",
+                    bin.name,
+                    bin.contigs.len(),
+                    self.markers.set_name(held.set),
+                    held.completeness,
+                    held.contamination,
+                    or_na(bin.strain.map(|strain| format!("{strain:.2}"))),
+                    panel_fields(chosen.map(|reading| &reading.gtdb)),
+                    panel_fields(checkm),
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn bin_fields(&self, contigs: &[usize]) -> (usize, String) {
@@ -150,50 +156,50 @@ impl Scored<'_> {
     }
 
     fn write_sets(&self, bins: &[Bin], path: &Path) -> Result<()> {
-        let mut sink = sink(path)?;
-        writeln!(sink, "bin\tset\tpanel\tcompleteness\tcontamination\tchosen")?;
-        for bin in bins {
-            let Some((chosen, sets)) = self.markers.readings(bin.contigs) else {
-                continue;
-            };
-            for held in sets {
-                let name = self.markers.set_name(held.set as u16);
-                let picked = u8::from(held.set == chosen);
-                let panels = [(GTDB, Some(held.gtdb)), (CHECKM, held.checkm)];
-                for (panel, reading) in panels {
-                    let Some(reading) = reading else {
-                        continue;
-                    };
-                    writeln!(
-                        sink,
-                        "{}\t{name}\t{panel}\t{:.2}\t{:.2}\t{picked}",
-                        bin.name, reading.completeness, reading.contamination,
-                    )?;
+        written(path, |sink| {
+            writeln!(sink, "bin\tset\tpanel\tcompleteness\tcontamination\tchosen")?;
+            for bin in bins {
+                let Some((chosen, sets)) = self.markers.readings(bin.contigs) else {
+                    continue;
+                };
+                for held in sets {
+                    let name = self.markers.set_name(held.set as u16);
+                    let picked = u8::from(held.set == chosen);
+                    let panels = [(GTDB, Some(held.gtdb)), (CHECKM, held.checkm)];
+                    for (panel, reading) in panels {
+                        let Some(reading) = reading else {
+                            continue;
+                        };
+                        writeln!(
+                            sink,
+                            "{}\t{name}\t{panel}\t{:.2}\t{:.2}\t{picked}",
+                            bin.name, reading.completeness, reading.contamination,
+                        )?;
+                    }
                 }
             }
-        }
-        sink.flush()?;
-        Ok(())
+            Ok(())
+        })
     }
 
     fn write_duplicates(&self, bins: &[Bin], path: &Path) -> Result<()> {
-        let mut sink = sink(path)?;
-        writeln!(sink, "bin\tpanel\tmarker\tcontig\tcopies\tgenes")?;
-        for bin in bins {
-            for row in self.markers.duplicates(bin.contigs) {
-                writeln!(
-                    sink,
-                    "{}\t{}\t{}\t{}\t{}\t{}",
-                    bin.name,
-                    row.panel,
-                    row.marker,
-                    self.names[row.contig],
-                    row.copies,
-                    gene_places(&row.genes),
-                )?;
+        written(path, |sink| {
+            writeln!(sink, "bin\tpanel\tmarker\tcontig\tcopies\tgenes")?;
+            for bin in bins {
+                for row in self.markers.duplicates(bin.contigs) {
+                    writeln!(
+                        sink,
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        bin.name,
+                        row.panel,
+                        row.marker,
+                        self.names[row.contig],
+                        row.copies,
+                        gene_places(&row.genes),
+                    )?;
+                }
             }
-        }
-        sink.flush()?;
-        Ok(())
+            Ok(())
+        })
     }
 }

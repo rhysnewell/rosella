@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use log::{debug, warn};
 
 use super::checkm::{self, Counted};
+use super::hmm_table::Hits;
 use super::{
     Annotator, ContigMarkers, HMM_ZST, Hit, MarkerSet, cache, fragments, in_marker_order, replicon,
 };
@@ -18,6 +19,12 @@ const MAX_SEARCH_RESIDUES: usize = 100_000;
 
 type Sequenced = Vec<(Counted, String)>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Proteins {
+    Kept,
+    Dropped,
+}
+
 pub struct MarkerAnnotation {
     pub(super) rows: cache::Rows,
     set: MarkerSet,
@@ -25,11 +32,11 @@ pub struct MarkerAnnotation {
 }
 
 impl MarkerAnnotation {
-    // `sequences` keeps each CheckM copy's protein, which only the strain reading needs.
+    // Only the strain reading needs each CheckM copy's protein.
     pub fn build(
         annotator: &Annotator,
         band: std::ops::Range<usize>,
-        sequences: bool,
+        proteins: Proteins,
     ) -> Result<Self> {
         let set = MarkerSet::joined(annotator.panel.as_deref());
         let cached = annotator
@@ -64,7 +71,7 @@ impl MarkerAnnotation {
             Some((floor, held)) if floor <= band.end => (floor, Some(held)),
             _ => (band.end, None),
         };
-        let (mut rows, kept) = annotate(annotator, band.start..ceiling, &set, sequences)?;
+        let (mut rows, kept) = annotate(annotator, band.start..ceiling, &set, proteins)?;
         let whole = held.is_some() || band.end == usize::MAX;
         let superseded = match held {
             Some((path, held)) => {
@@ -74,16 +81,7 @@ impl MarkerAnnotation {
             None => None,
         };
         if let Some((directory, key)) = cached.as_ref().filter(|_| whole) {
-            let path = cache::write_path(directory, key);
-            match cache::write(&path, key, &set, &rows) {
-                Ok(()) => {
-                    debug!("Marker cache: wrote {}", path.display());
-                    if let Some(old) = superseded.filter(|old| *old != path) {
-                        let _ = std::fs::remove_file(old);
-                    }
-                }
-                Err(error) => warn!("Marker cache: {error} ({})", path.display()),
-            }
+            cache::store(directory, key, &set, &rows, superseded.as_deref());
         }
         Ok(Self {
             rows,
@@ -134,7 +132,7 @@ fn annotate(
     annotator: &Annotator,
     band: std::ops::Range<usize>,
     set: &MarkerSet,
-    sequences: bool,
+    keep: Proteins,
 ) -> Result<(cache::Rows, Sequenced)> {
     let span = annotator.fragment_span;
 
@@ -142,89 +140,26 @@ fn annotate(
     let hmm = directory.path().join("markers.hmm");
     inflate(HMM_ZST, &hmm)?;
 
-    let (walked, called, proteins, shapes) = {
-        let _timer = crate::timing::scope("genes");
-        let mut sink = ProteinFile::create(directory.path().join("proteins.faa"))?;
-        let mut called: Vec<orfs::Orf> = Vec::new();
-        let mut shapes: Vec<replicon::Shape> = Vec::new();
-        let mut written = annotator
-            .proteins
-            .as_deref()
-            .map(GeneFasta::create)
-            .transpose()?;
-        let walked = orfs::call_over(&annotator.assembly, band.clone(), |batch, names| {
-            for mut orf in batch {
-                if let Some(written) = written.as_mut() {
-                    written.write(&orf, names)?;
-                }
-                if shapes.len() <= orf.contig {
-                    shapes.resize(orf.contig + 1, replicon::Shape::default());
-                }
-                shapes[orf.contig].add(orf.bases);
-                if searchable(&orf.protein) {
-                    sink.write(called.len(), &orf.protein)?;
-                }
-                if !orf.partial() {
-                    orf.protein = String::new();
-                }
-                called.push(orf);
-            }
-            Ok(())
-        })?;
-        let proteins = sink.finish()?;
-        if let Some(written) = written {
-            written.finish()?;
-        }
-        shapes.resize(walked.names.len(), replicon::Shape::default());
-        let banded = walked.lengths.iter().filter(|length| **length < band.end);
-        debug!("Genes: {} over {} contigs", called.len(), banded.count());
-        (walked, called, proteins, shapes)
-    };
+    let Genes {
+        walked,
+        called,
+        proteins,
+        shapes,
+    } = call_genes(annotator, &band, directory.path())?;
+    let (table, hits) = search_markers(&hmm, proteins.as_deref(), &called, set, span)?;
 
-    let bars = fragments::gathering(&hmm)?;
-    let table = {
-        let _timer = crate::timing::scope("search");
-        // CheckM reads this table for the models both panels share, so it reports down to
-        // CheckM's lowest bar as well.
-        let floor = fragments::floor(&bars, span).min(set.checkm.floor());
-        match &proteins {
-            Some(proteins) => hmmer_engine::search(&hmm, proteins, floor, "single copy markers")?,
-            None => String::new(),
-        }
-    };
-    let hits = {
-        let _timer = crate::timing::scope("fragments");
-        let cut = |protein: usize| called.get(protein).is_some_and(orfs::Orf::partial);
-        let (hits, rescued) = fragments::called(&table, &bars, span, cut);
-        debug!("Markers from cut genes: {rescued}");
-        hits
-    };
-
-    let mut per_contig = vec![Vec::new(); walked.names.len()];
-    for (protein, best) in hits {
-        let Some(marker) = set.id(&best.model) else {
-            continue;
-        };
-        let Some(orf) = called.get(protein) else {
-            continue;
-        };
-        per_contig[orf.contig].push(Hit::called(marker, orf, &best));
-    }
-    let carriers = per_contig.iter().filter(|hits| !hits.is_empty()).count();
-    debug!("Marker contigs: {carriers} of {}", walked.names.len());
-    if let (Some(panel), Some(proteins)) = (&annotator.panel, &proteins) {
-        let _timer = crate::timing::scope("eukaryote panels");
-        let found = panel.search(proteins, &called, set, span)?;
-        debug!("Eukaryote panels: {} hits", found.len());
-        for (contig, hit) in found {
-            per_contig[contig].push(hit);
-        }
-    }
-    in_marker_order(&mut per_contig);
+    let per_contig = per_contig_hits(
+        annotator,
+        hits,
+        &called,
+        set,
+        proteins.as_deref(),
+        walked.names.len(),
+    )?;
     let (checkm, kept) = match &proteins {
         Some(proteins) => {
             let _timer = crate::timing::scope("checkm");
-            search_checkm(set, directory.path(), proteins, &table, &called, sequences)?
+            search_checkm(set, directory.path(), proteins, &table, &called, keep)?
         }
         None => (Vec::new(), Vec::new()),
     };
@@ -242,13 +177,129 @@ fn annotate(
     ))
 }
 
+struct Genes {
+    walked: orfs::Walked,
+    called: Vec<orfs::Orf>,
+    proteins: Option<PathBuf>,
+    shapes: Vec<replicon::Shape>,
+}
+
+fn call_genes(
+    annotator: &Annotator,
+    band: &std::ops::Range<usize>,
+    directory: &Path,
+) -> Result<Genes> {
+    let _timer = crate::timing::scope("genes");
+    let mut sink = ProteinFile::create(directory.join("proteins.faa"))?;
+    let mut called: Vec<orfs::Orf> = Vec::new();
+    let mut shapes: Vec<replicon::Shape> = Vec::new();
+    let mut written = annotator
+        .proteins
+        .as_deref()
+        .map(GeneFasta::create)
+        .transpose()?;
+    let walked = orfs::call_over(&annotator.assembly, band.clone(), |batch, names| {
+        for mut orf in batch {
+            if let Some(written) = written.as_mut() {
+                written.write(&orf, names)?;
+            }
+            if shapes.len() <= orf.contig {
+                shapes.resize(orf.contig + 1, replicon::Shape::default());
+            }
+            shapes[orf.contig].add(orf.bases);
+            if searchable(&orf.protein) {
+                sink.write(called.len(), &orf.protein)?;
+            }
+            if !orf.partial() {
+                orf.protein = String::new();
+            }
+            called.push(orf);
+        }
+        Ok(())
+    })?;
+    let proteins = sink.finish()?;
+    if let Some(written) = written {
+        written.finish()?;
+    }
+    shapes.resize(walked.names.len(), replicon::Shape::default());
+    let banded = walked.lengths.iter().filter(|length| **length < band.end);
+    debug!("Genes: {} over {} contigs", called.len(), banded.count());
+    Ok(Genes {
+        walked,
+        called,
+        proteins,
+        shapes,
+    })
+}
+
+fn search_markers(
+    hmm: &Path,
+    proteins: Option<&Path>,
+    called: &[orfs::Orf],
+    set: &MarkerSet,
+    span: f64,
+) -> Result<(String, Hits)> {
+    let bars = fragments::gathering(hmm)?;
+    let table = {
+        let _timer = crate::timing::scope("search");
+        // CheckM reads this table for the models both panels share, so it reports down to
+        // CheckM's lowest bar as well.
+        let floor = fragments::floor(&bars, span).min(set.checkm.floor());
+        match proteins {
+            Some(proteins) => hmmer_engine::search(hmm, proteins, floor, "single copy markers")?,
+            None => String::new(),
+        }
+    };
+    let hits = {
+        let _timer = crate::timing::scope("fragments");
+        let cut = |protein: usize| called.get(protein).is_some_and(orfs::Orf::partial);
+        let (hits, rescued) = fragments::called(&table, &bars, span, cut);
+        debug!("Markers from cut genes: {rescued}");
+        hits
+    };
+    Ok((table, hits))
+}
+
+fn per_contig_hits(
+    annotator: &Annotator,
+    hits: Hits,
+    called: &[orfs::Orf],
+    set: &MarkerSet,
+    proteins: Option<&Path>,
+    contigs: usize,
+) -> Result<Vec<Vec<Hit>>> {
+    let span = annotator.fragment_span;
+    let mut per_contig = vec![Vec::new(); contigs];
+    for (protein, best) in hits {
+        let Some(marker) = set.id(&best.model) else {
+            continue;
+        };
+        let Some(orf) = called.get(protein) else {
+            continue;
+        };
+        per_contig[orf.contig].push(Hit::called(marker, orf, &best));
+    }
+    let carriers = per_contig.iter().filter(|hits| !hits.is_empty()).count();
+    debug!("Marker contigs: {carriers} of {contigs}");
+    if let (Some(panel), Some(proteins)) = (&annotator.panel, proteins) {
+        let _timer = crate::timing::scope("eukaryote panels");
+        let found = panel.search(proteins, called, set, span)?;
+        debug!("Eukaryote panels: {} hits", found.len());
+        for (contig, hit) in found {
+            per_contig[contig].push(hit);
+        }
+    }
+    in_marker_order(&mut per_contig);
+    Ok(per_contig)
+}
+
 fn search_checkm(
     set: &MarkerSet,
     directory: &Path,
     proteins: &Path,
     table: &str,
     called: &[orfs::Orf],
-    sequences: bool,
+    keep: Proteins,
 ) -> Result<(Vec<Counted>, Sequenced)> {
     let hmm = directory.join("checkm.hmm");
     inflate(checkm::HMM_ZST, &hmm)?;
@@ -258,7 +309,7 @@ fn search_checkm(
     let counted = panel.counted(&joined, |protein| {
         called.get(protein).map(|orf| (orf.contig, orf.partial()))
     });
-    if !sequences {
+    if keep == Proteins::Dropped {
         return Ok((counted, Vec::new()));
     }
     let wanted = counted

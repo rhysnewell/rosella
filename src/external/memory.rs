@@ -13,10 +13,13 @@ pub fn free_memory() -> u64 {
 // sysinfo takes the compressor's pages off free and inactive pages, though it holds neither.
 #[cfg(target_os = "macos")]
 fn reclaimable() -> u64 {
+    // SAFETY: vm_statistics64 is plain integers, so zeroed is a valid value.
     let mut stat = unsafe { std::mem::zeroed::<libc::vm_statistics64>() };
     let mut count = libc::HOST_VM_INFO64_COUNT;
     #[allow(deprecated)]
+    // SAFETY: mach_host_self takes no arguments and returns this host's port.
     let host = unsafe { libc::mach_host_self() };
+    // SAFETY: count holds the struct's size in words, so the call writes inside stat.
     let status = unsafe {
         libc::host_statistics64(
             host,
@@ -28,6 +31,7 @@ fn reclaimable() -> u64 {
     if status != libc::KERN_SUCCESS {
         return available();
     }
+    // SAFETY: the kernel sets vm_page_size once at start and never writes it again.
     let page = unsafe { libc::vm_page_size } as u64;
     let pages = stat.free_count as u64 + stat.inactive_count as u64 + stat.purgeable_count as u64;
     pages * page

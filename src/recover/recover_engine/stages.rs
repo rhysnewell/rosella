@@ -16,7 +16,7 @@ use crate::refine::finished::Finished;
 use crate::refine::splitter::{RefineSettings, Refined, Refiner};
 
 impl RecoverEngine {
-    fn split_bins(&self, partitioning: Partitioning, assembly: &Graph) -> Refined {
+    fn split_bins(&self, partitioning: Partitioning, assembly: &Graph) -> Result<Refined> {
         let settings = &self.settings;
         let refine = RefineSettings {
             piece: settings.bars.piece(),
@@ -44,9 +44,9 @@ impl RecoverEngine {
         partitioning: Partitioning,
         assembly: &Graph,
         induced: &KnnGraph,
-    ) -> Refined {
+    ) -> Result<Refined> {
         let mut refined = match self.settings.cycle.refine {
-            true => self.split_bins(partitioning, assembly),
+            true => self.split_bins(partitioning, assembly)?,
             false => Refined {
                 bins: partitioning.cluster_map,
                 unbinned: partitioning.outliers,
@@ -55,13 +55,13 @@ impl RecoverEngine {
         };
         self.split_strains(&mut refined);
 
-        let finished = self.dissolve_stage(&mut refined, induced);
+        let finished = self.dissolve_stage(&mut refined, induced)?;
         self.shed_stage(&mut refined, finished);
 
         for contigs in refined.bins.values_mut() {
             contigs.sort_unstable();
         }
-        refined
+        Ok(refined)
     }
 
     fn split_strains(&self, refined: &mut Refined) {
@@ -104,7 +104,7 @@ impl RecoverEngine {
         debug!("Shed: {dropped} contigs (share {:.4})", finished.share());
     }
 
-    fn dissolve_stage(&self, refined: &mut Refined, induced: &KnnGraph) -> Finished {
+    fn dissolve_stage(&self, refined: &mut Refined, induced: &KnnGraph) -> Result<Finished> {
         let genomes = self.quality.genomes();
         debug!("Finished share read against {genomes} genomes");
         let settings = crate::refine::dissolve::DissolveSettings {
@@ -128,9 +128,9 @@ impl RecoverEngine {
                 engine: self,
                 induced,
             },
-        );
+        )?;
         debug!("Dissolve pool: {ledger}");
-        ledger.finished()
+        Ok(ledger.finished())
     }
 }
 
@@ -145,13 +145,13 @@ impl PoolSearcher for EngineSearch<'_> {
         pool: &HashSet<usize>,
         n_neighbours: usize,
         view: PoolView,
-    ) -> Result<(KnnGraph, Vec<usize>)> {
-        Ok(self.engine.pool_neighbours(
+    ) -> (KnnGraph, Vec<usize>) {
+        self.engine.pool_neighbours(
             crate::refine::ranking::sorted(pool.iter().copied()),
             n_neighbours,
             view,
             self.induced,
-        ))
+        )
     }
 
     fn partition(

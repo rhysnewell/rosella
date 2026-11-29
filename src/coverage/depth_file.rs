@@ -35,11 +35,20 @@ impl Contigs {
         let path = directory.join(CONTIGS);
         let (mut names, mut lengths) = (Vec::new(), Vec::new());
         let file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
-        for line in BufReader::new(file).lines().skip(1) {
+        for (at, line) in BufReader::new(file).lines().enumerate().skip(1) {
             let line = line?;
-            let (name, length) = line.split_once('\t').context("a contig has no length")?;
+            let length = line
+                .split_once('\t')
+                .and_then(|(name, length)| Some((name, length.parse().ok()?)));
+            let Some((name, length)) = length else {
+                bail!(
+                    "{} line {} holds no contig and length",
+                    path.display(),
+                    at + 1
+                );
+            };
             names.push(name.to_string());
-            lengths.push(length.parse()?);
+            lengths.push(length);
         }
         Ok(Self { names, lengths })
     }
@@ -143,30 +152,29 @@ pub fn windows(path: &Path, contigs: &Contigs) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn table(directory: &Path, contigs: &Contigs, name: &str) -> Result<CoverageTable> {
-    let depth = read(&path(directory, name), contigs.names.len())?;
-    let mut table = Array2::zeros((contigs.names.len(), 2));
-    for (row, (mean, variance)) in depth.means.iter().zip(&depth.variances).enumerate() {
-        table[[row, 0]] = *mean;
-        table[[row, 1]] = *variance;
+pub fn merged(directory: &Path, contigs: &Contigs, names: &[String]) -> Result<CoverageTable> {
+    if names.is_empty() {
+        bail!("{} holds no sample depth", directory.display());
+    }
+    let mut seen = std::collections::HashSet::new();
+    if let Some(name) = names.iter().find(|name| !seen.insert(*name)) {
+        bail!("two samples are both named {name}");
+    }
+    let rows = contigs.names.len();
+    let mut table = Array2::zeros((rows, 2 * names.len()));
+    for (sample, name) in names.iter().enumerate() {
+        let depth = read(&path(directory, name), rows)?;
+        for (row, (mean, variance)) in depth.means.iter().zip(&depth.variances).enumerate() {
+            table[[row, 2 * sample]] = *mean;
+            table[[row, 2 * sample + 1]] = *variance;
+        }
     }
     Ok(CoverageTable::new(
         contigs.names.clone(),
         contigs.lengths.clone(),
-        vec![name.to_string()],
+        names.to_vec(),
         table,
     ))
-}
-
-pub fn merged(directory: &Path, contigs: &Contigs, names: &[String]) -> Result<CoverageTable> {
-    let mut tables = names.iter().map(|name| table(directory, contigs, name));
-    let mut merged = tables
-        .next()
-        .with_context(|| format!("{} holds no sample depth", directory.display()))??;
-    for next in tables {
-        merged.merge(next?)?;
-    }
-    Ok(merged)
 }
 
 // Samples are taken in name order, so a directory filled one sample at a time reads the same

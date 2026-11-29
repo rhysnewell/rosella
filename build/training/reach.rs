@@ -267,6 +267,135 @@ fn picked(units: &[Unit], resolver: &Resolver, (file, name): &(&str, &str)) -> V
     found
 }
 
+fn owned(units: &[Unit], resolver: &Resolver) -> Vec<Owned> {
+    units
+        .iter()
+        .enumerate()
+        .filter_map(|(at, unit)| {
+            let owner = unit.owner.as_deref()?;
+            let traits = unit.trait_path.as_deref().unwrap_or_default();
+            Some(Owned {
+                at,
+                owners: resolver.defs(unit, owner, 0),
+                traits: resolver.defs(unit, traits, 0),
+                implicit: traits
+                    .last()
+                    .is_some_and(|name| IMPLICIT.contains(&name.as_str())),
+            })
+        })
+        .collect::<Vec<_>>()
+}
+
+fn returned_and_fields(units: &[Unit], resolver: &Resolver) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let resolved = |paths: &[Vec<String>], unit: &Unit| {
+        paths
+            .iter()
+            .flat_map(|path| resolver.defs(unit, path, 0))
+            .collect::<Vec<_>>()
+    };
+    let returned = units
+        .iter()
+        .map(|unit| resolved(&unit.refs.returns, unit))
+        .collect::<Vec<_>>();
+    let fields = units
+        .iter()
+        .map(|unit| match unit.shape {
+            true => resolved(&unit.refs.paths.iter().cloned().collect::<Vec<_>>(), unit),
+            false => Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    (returned, fields)
+}
+
+impl<'a> Seen<'a> {
+    fn reach_pending(
+        &mut self,
+        units: &'a [Unit],
+        resolver: &Resolver,
+        pending: &mut Vec<usize>,
+        reached: &mut BTreeSet<usize>,
+        returned: &[Vec<usize>],
+        fields: &[Vec<usize>],
+    ) {
+        while let Some(at) = pending.pop() {
+            if !reached.insert(at) {
+                continue;
+            }
+            let unit = &units[at];
+            let file = unit.file.as_path();
+            let words = unit.refs.idents.iter().map(|name| vec![name.clone()]);
+            for path in unit.refs.paths.iter().cloned().chain(words) {
+                pending.extend(resolver.resolve(unit, &path));
+                let mut defs = resolver.defs(unit, &path, 0);
+                if let [_, .., item] = path.as_slice() {
+                    self.qualified
+                        .extend(defs.iter().map(|at| (*at, item.clone())));
+                }
+                if unit.shape {
+                    self.shaped.extend(defs);
+                    continue;
+                }
+                defs.extend(defs.clone().iter().flat_map(|at| &returned[*at]));
+                self.name(file, &defs, fields);
+                self.coded.extend(defs);
+            }
+            let called = self.called.entry(file).or_default();
+            called.extend(unit.refs.methods.iter().cloned());
+            called.extend(unit.refs.idents.iter().cloned());
+        }
+    }
+
+    fn grow_callers(
+        &mut self,
+        units: &[Unit],
+        owned: &[Owned],
+        reached: &BTreeSet<usize>,
+        stops: &BTreeSet<usize>,
+        returned: &[Vec<usize>],
+        fields: &[Vec<usize>],
+    ) -> bool {
+        let mut grew = false;
+        for found in owned.iter().filter(|found| reached.contains(&found.at)) {
+            let unit = &units[found.at];
+            if stops.contains(&found.at) || returned[found.at].is_empty() {
+                continue;
+            }
+            let callers = self
+                .called
+                .iter()
+                .filter(|(_, names)| unit.methods.iter().any(|item| names.contains(item)))
+                .map(|(file, _)| *file)
+                .collect::<Vec<_>>();
+            for file in callers {
+                grew |= self.name(file, &returned[found.at], fields);
+                self.coded.extend(&returned[found.at]);
+            }
+        }
+        grew
+    }
+}
+
+fn with_globs(
+    units: &[Unit],
+    resolver: &Resolver,
+    mut reached: BTreeSet<usize>,
+    stops: &BTreeSet<usize>,
+) -> BTreeSet<usize> {
+    let files = reached
+        .iter()
+        .filter(|at| !stops.contains(at))
+        .map(|at| units[*at].file.as_path())
+        .collect::<HashSet<_>>();
+    let globs = resolver
+        .globs
+        .iter()
+        .filter(|(file, _)| files.contains(*file))
+        .flat_map(|(_, found)| found.iter().copied())
+        .collect::<Vec<_>>();
+    reached.extend(globs);
+    &reached - stops
+}
+
 pub fn reach(
     units: &[Unit],
     files: &[(PathBuf, Vec<String>)],
@@ -285,85 +414,20 @@ pub fn reach(
         .iter()
         .flat_map(|item| picked(units, &resolver, item))
         .collect::<BTreeSet<_>>();
-    let owned = units
-        .iter()
-        .enumerate()
-        .filter_map(|(at, unit)| {
-            let owner = unit.owner.as_deref()?;
-            let traits = unit.trait_path.as_deref().unwrap_or_default();
-            Some(Owned {
-                at,
-                owners: resolver.defs(unit, owner, 0),
-                traits: resolver.defs(unit, traits, 0),
-                implicit: traits
-                    .last()
-                    .is_some_and(|name| IMPLICIT.contains(&name.as_str())),
-            })
-        })
-        .collect::<Vec<_>>();
-    let resolved = |paths: &[Vec<String>], unit: &Unit| {
-        paths
-            .iter()
-            .flat_map(|path| resolver.defs(unit, path, 0))
-            .collect::<Vec<_>>()
-    };
-    let returned = units
-        .iter()
-        .map(|unit| resolved(&unit.refs.returns, unit))
-        .collect::<Vec<_>>();
-    let fields = units
-        .iter()
-        .map(|unit| match unit.shape {
-            true => resolved(&unit.refs.paths.iter().cloned().collect::<Vec<_>>(), unit),
-            false => Vec::new(),
-        })
-        .collect::<Vec<_>>();
+    let owned = owned(units, &resolver);
+    let (returned, fields) = returned_and_fields(units, &resolver);
     let mut reached = stops.clone();
     let mut seen = Seen::default();
     loop {
-        while let Some(at) = pending.pop() {
-            if !reached.insert(at) {
-                continue;
-            }
-            let unit = &units[at];
-            let file = unit.file.as_path();
-            let words = unit.refs.idents.iter().map(|name| vec![name.clone()]);
-            for path in unit.refs.paths.iter().cloned().chain(words) {
-                pending.extend(resolver.resolve(unit, &path));
-                let mut defs = resolver.defs(unit, &path, 0);
-                if let [_, .., item] = path.as_slice() {
-                    seen.qualified
-                        .extend(defs.iter().map(|at| (*at, item.clone())));
-                }
-                if unit.shape {
-                    seen.shaped.extend(defs);
-                    continue;
-                }
-                defs.extend(defs.clone().iter().flat_map(|at| &returned[*at]));
-                seen.name(file, &defs, &fields);
-                seen.coded.extend(defs);
-            }
-            let called = seen.called.entry(file).or_default();
-            called.extend(unit.refs.methods.iter().cloned());
-            called.extend(unit.refs.idents.iter().cloned());
-        }
-        let mut grew = false;
-        for found in owned.iter().filter(|found| reached.contains(&found.at)) {
-            let unit = &units[found.at];
-            if stops.contains(&found.at) || returned[found.at].is_empty() {
-                continue;
-            }
-            let callers = seen
-                .called
-                .iter()
-                .filter(|(_, names)| unit.methods.iter().any(|item| names.contains(item)))
-                .map(|(file, _)| *file)
-                .collect::<Vec<_>>();
-            for file in callers {
-                grew |= seen.name(file, &returned[found.at], &fields);
-                seen.coded.extend(&returned[found.at]);
-            }
-        }
+        seen.reach_pending(
+            units,
+            &resolver,
+            &mut pending,
+            &mut reached,
+            &returned,
+            &fields,
+        );
+        let grew = seen.grow_callers(units, &owned, &reached, &stops, &returned, &fields);
         pending = owned
             .iter()
             .filter(|found| !reached.contains(&found.at) && seen.holds(found, &units[found.at]))
@@ -373,17 +437,5 @@ pub fn reach(
             break;
         }
     }
-    let files = reached
-        .iter()
-        .filter(|at| !stops.contains(at))
-        .map(|at| units[*at].file.as_path())
-        .collect::<HashSet<_>>();
-    let globs = resolver
-        .globs
-        .iter()
-        .filter(|(file, _)| files.contains(*file))
-        .flat_map(|(_, found)| found.iter().copied())
-        .collect::<Vec<_>>();
-    reached.extend(globs);
-    &reached - &stops
+    with_globs(units, &resolver, reached, &stops)
 }

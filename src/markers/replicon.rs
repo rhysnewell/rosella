@@ -227,41 +227,66 @@ pub fn departures<'a>(
             );
             continue;
         }
-        let mut bin = members
-            .iter()
-            .zip(composition_distances(
-                &members,
-                lengths,
-                composition(&members)?.view(),
-            ))
-            .zip(depth_offsets(&members, depths))
-            .map(|((contig, composition), depth)| Measured {
-                contig: *contig,
-                carrier: carries[*contig],
-                composition,
-                depth,
-                beyond: false,
-            })
-            .collect::<Vec<_>>();
-        // Carriers are the bin's own, so only a contig further out than all of them is foreign.
-        let spread = bin
-            .iter()
-            .filter(|measured| measured.carrier)
-            .map(|measured| measured.composition)
-            .fold(f64::MIN, f64::max);
-        // Depth noise differs by bin and by read type, so the bin's own carriers set the bar.
-        let reach = carrier_quantile(&bin, |measured| measured.depth);
-        // Virus genes stand in for foreign composition, since a phage often matches its host's.
-        for measured in &mut bin {
-            let contig = &measured.contig;
-            measured.beyond = !measured.carrier
-                && measured.depth > reach
-                && ((measured.composition > spread && is_shaped(contig)) || is_viral(contig));
-        }
-        measured.extend(bin);
+        measured.extend(measure_bin(
+            &members,
+            carries,
+            lengths,
+            composition(&members)?.view(),
+            depths,
+            is_shaped,
+            is_viral,
+        ));
     }
-    let composition_limits = limits(&measured, lengths, |measured| measured.composition);
-    let depth_limits = limits(&measured, lengths, |measured| measured.depth);
+    Ok(departures_from(&measured, lengths, replicons, is_shaped))
+}
+
+fn measure_bin(
+    members: &[usize],
+    carries: &[bool],
+    lengths: &[usize],
+    composition: ArrayView2<f64>,
+    depths: ArrayView2<f64>,
+    is_shaped: impl Fn(&usize) -> bool,
+    is_viral: impl Fn(&usize) -> bool,
+) -> Vec<Measured> {
+    let mut bin = members
+        .iter()
+        .zip(composition_distances(members, lengths, composition))
+        .zip(depth_offsets(members, depths))
+        .map(|((contig, composition), depth)| Measured {
+            contig: *contig,
+            carrier: carries[*contig],
+            composition,
+            depth,
+            beyond: false,
+        })
+        .collect::<Vec<_>>();
+    // Carriers are the bin's own, so only a contig further out than all of them is foreign.
+    let spread = bin
+        .iter()
+        .filter(|measured| measured.carrier)
+        .map(|measured| measured.composition)
+        .fold(f64::MIN, f64::max);
+    // Depth noise differs by bin and by read type, so the bin's own carriers set the bar.
+    let reach = carrier_quantile(&bin, |measured| measured.depth);
+    // Virus genes stand in for foreign composition, since a phage often matches its host's.
+    for measured in &mut bin {
+        let contig = &measured.contig;
+        measured.beyond = !measured.carrier
+            && measured.depth > reach
+            && ((measured.composition > spread && is_shaped(contig)) || is_viral(contig));
+    }
+    bin
+}
+
+fn departures_from(
+    measured: &[Measured],
+    lengths: &[usize],
+    mut replicons: Vec<usize>,
+    is_shaped: impl Fn(&usize) -> bool,
+) -> Departures {
+    let composition_limits = limits(measured, lengths, |measured| measured.composition);
+    let depth_limits = limits(measured, lengths, |measured| measured.depth);
     replicons.extend(
         measured
             .iter()
@@ -288,8 +313,8 @@ pub fn departures<'a>(
         replicons.len(),
         passengers.len()
     );
-    Ok(Departures {
+    Departures {
         replicons,
         passengers,
-    })
+    }
 }

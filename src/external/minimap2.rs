@@ -41,6 +41,7 @@ pub fn minimap2<T: Send>(
             rest?;
             Ok(value)
         });
+        // SAFETY: argv holds argc live C strings and a null, and the library owns the fd it is given.
         let status = unsafe { rosella_minimap2(argc, argv.as_mut_ptr(), writer.into_raw_fd()) };
         let read = reader.join().expect("the minimap2 reader panicked");
         if status != 0 {

@@ -1,5 +1,6 @@
 use std::sync::atomic::AtomicBool;
 
+use anyhow::{Context, Result};
 use log::{debug, info, warn};
 use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 
@@ -12,32 +13,28 @@ pub struct Gpu {
 static REPORTED: AtomicBool = AtomicBool::new(false);
 
 // Called on the thread that trains, which holds the device until the guard that opened it drops.
-pub fn gpu(wanted: bool) -> Option<Gpu> {
+// A machine with no device runs on its cores, but one whose device fails to start is broken.
+pub fn gpu(wanted: bool) -> Result<Option<Gpu>> {
     if !wanted {
-        return None;
+        return Ok(None);
     }
     if device::is_open() {
-        return Some(Gpu { opened: false });
+        return Ok(Some(Gpu { opened: false }));
     }
-    let opened = match device::open() {
-        Ok(Found::Device(name)) => Ok(name),
-        Ok(Found::Missing(why)) => Err(why),
-        Err(why) => Err(format!("{why:#}")),
-    };
-    match opened {
-        Ok(name) => {
+    match device::open().context("--gpu found a device that would not start")? {
+        Found::Device(name) => {
             match crate::progress::first(&REPORTED) {
                 true => info!("GPU: {name}"),
                 false => debug!("GPU: {name} opened again"),
             }
-            Some(Gpu { opened: true })
+            Ok(Some(Gpu { opened: true }))
         }
-        Err(why) => {
+        Found::Missing(why) => {
             match crate::progress::first(&REPORTED) {
                 true => warn!("GPU: none ({why})"),
                 false => debug!("GPU: still none ({why})"),
             }
-            None
+            Ok(None)
         }
     }
 }
@@ -69,6 +66,7 @@ pub fn product(
         dim: c.dim(),
         strides: [c.strides()[0], c.strides()[1]],
     };
+    // SAFETY: agree pins the shapes, and the output view stays borrowed through the call.
     unsafe { start(alpha, &a, &b, beta, out) };
 }
 
@@ -82,7 +80,9 @@ pub fn fresh(alpha: f32, a: ArrayView2<f32>, b: ArrayView2<f32>) -> Array2<f32> 
         dim,
         strides: [dim.1 as isize, 1],
     };
+    // SAFETY: agree pins the shapes, and the table stays borrowed through the call.
     unsafe { start(alpha, &a, &b, 0.0, out) };
+    // SAFETY: with beta zero the product writes every cell without reading one.
     unsafe { table.assume_init() }
 }
 
@@ -149,6 +149,7 @@ unsafe fn start(alpha: f32, a: &ArrayView2<f32>, b: &ArrayView2<f32>, beta: f32,
         true => CblasTrans,
         false => CblasNoTrans,
     };
+    // SAFETY: the layouts were read off each table's own strides, and the caller checked shapes.
     unsafe {
         cblas_sgemm(
             CblasRowMajor,
@@ -179,6 +180,7 @@ unsafe fn start(alpha: f32, a: &ArrayView2<f32>, b: &ArrayView2<f32>, beta: f32,
         [b.strides()[0], b.strides()[1]],
         out.strides,
     );
+    // SAFETY: the strides are each table's own, and the caller checked shapes.
     unsafe {
         gemm::gemm(
             m,

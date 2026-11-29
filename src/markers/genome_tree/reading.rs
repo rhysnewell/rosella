@@ -9,7 +9,7 @@ use log::debug;
 use super::{Chosen, Data, Lineage, fetch, place};
 use crate::external::hmmer_engine;
 use crate::markers::called::Called;
-use crate::markers::checkm::{Counted, reported, score_groups};
+use crate::markers::checkm::{Counted, Panel, reported, score_groups};
 use crate::markers::hmm_table;
 use crate::markers::{Annotator, Reading};
 
@@ -149,44 +149,16 @@ impl Annotator {
                 .collect::<BTreeSet<_>>();
             let hmm = folder.path().join(format!("{uid}.hmm"));
             copy_models(&lineage, &spans, &models, &hmm)?;
-            let proteins = folder.path().join(format!("{uid}.faa"));
             let held = slots
                 .iter()
                 .flat_map(|slot| bins[*slot].iter().copied())
-                .collect();
+                .collect::<BTreeSet<_>>();
             let panel = data.panel(uid, models.iter().copied());
-            let table = match called.copy_contigs(&held, &proteins)? {
-                true => hmmer_engine::search(
-                    &hmm,
-                    &proteins,
-                    panel.floor(),
-                    &format!("CheckM set {uid}"),
-                )?,
-                false => String::new(),
-            };
+            let table = search_set(&called, folder.path(), uid, &hmm, &held, panel.floor())?;
             let tables = by_bin(&table, &called, &owners, bins.len());
             for ((slot, held), searched) in slots.iter().zip(picked).zip(&widened) {
-                let own = searched_only(&tables[*slot], searched);
-                let reported = reported(&own, called.proteins_in(bins[*slot]));
-                let counted = panel.counted(&reported, |protein| called.home(protein));
-                let tally = by_model(&counted);
-                let groups = held
-                    .groups
-                    .iter()
-                    .map(|group| {
-                        group
-                            .iter()
-                            .filter_map(|model| panel.id(model))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>();
-                let copies = |model: u16| tally.get(&model).map_or(0, |copies| copies.len() as u32);
-                let reading = Reading::of(
-                    groups.iter().map(Vec::len).sum(),
-                    groups.len(),
-                    groups.iter().flatten().map(|model| copies(*model)),
-                    score_groups(&groups, copies),
-                );
+                let reading =
+                    read_lineage(&panel, &called, &tables[*slot], searched, bins[*slot], held);
                 out[*slot] = Some(Lineage {
                     name: held.name.clone(),
                     reading,
@@ -195,6 +167,52 @@ impl Annotator {
         }
         Ok(out)
     }
+}
+
+fn search_set(
+    called: &Called,
+    folder: &Path,
+    uid: &str,
+    hmm: &Path,
+    held: &BTreeSet<usize>,
+    floor: f64,
+) -> Result<String> {
+    let proteins = folder.join(format!("{uid}.faa"));
+    Ok(match called.copy_contigs(held, &proteins)? {
+        true => hmmer_engine::search(hmm, &proteins, floor, &format!("CheckM set {uid}"))?,
+        false => String::new(),
+    })
+}
+
+fn read_lineage(
+    panel: &Panel,
+    called: &Called,
+    table: &str,
+    searched: &BTreeSet<String>,
+    contigs: &[usize],
+    held: &Chosen,
+) -> Reading {
+    let own = searched_only(table, searched);
+    let reported = reported(&own, called.proteins_in(contigs));
+    let counted = panel.counted(&reported, |protein| called.home(protein));
+    let tally = by_model(&counted);
+    let groups = held
+        .groups
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .filter_map(|model| panel.id(model))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let copies = |model: u16| tally.get(&model).map_or(0, |copies| copies.len() as u32);
+    Reading::of(
+        groups.iter().map(Vec::len).sum(),
+        groups.len(),
+        groups.iter().flatten().map(|model| copies(*model)),
+        score_groups(&groups, copies),
+    )
 }
 
 impl Data {

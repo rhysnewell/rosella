@@ -51,16 +51,7 @@ pub fn find_partitions(
         false => Vec::new(),
     };
     let base = base_level(graph, sizes);
-    let jobs = seeds
-        .iter()
-        .enumerate()
-        .flat_map(|(at, seed)| {
-            let propagate = kind.runs_labelprop().then_some((at, *seed, None));
-            propagate
-                .into_iter()
-                .chain(rungs.iter().map(move |rung| (at, *seed, Some(*rung))))
-        })
-        .collect::<Vec<_>>();
+    let jobs = jobs(seeds, kind, &rungs);
 
     let _timer = crate::timing::scope("partition_leiden");
     let progress =
@@ -103,6 +94,19 @@ pub fn find_partitions(
         partitions.extend(ladder(ladder_of, *seed));
     }
     Ok(partitions)
+}
+
+fn jobs(seeds: &[u64], kind: Partition, rungs: &[f64]) -> Vec<(usize, u64, Option<f64>)> {
+    seeds
+        .iter()
+        .enumerate()
+        .flat_map(|(at, seed)| {
+            let propagate = kind.runs_labelprop().then_some((at, *seed, None));
+            propagate
+                .into_iter()
+                .chain(rungs.iter().map(move |rung| (at, *seed, Some(*rung))))
+        })
+        .collect::<Vec<_>>()
 }
 
 pub fn find_best_partition(

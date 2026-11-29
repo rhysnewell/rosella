@@ -11,7 +11,7 @@ use crate::learned::corpus::{Scales, depth_of, embedded};
 use crate::learned::device;
 use crate::learned::draw::Draw;
 use crate::learned::net::Net;
-use crate::learned::optim::{AdamW, Epochs, Plateau, Run, Schedule};
+use crate::learned::optim::{AdamW, Epochs, Plateau, Run, Schedule, Trained};
 use crate::learned::{DECAY, PEAK_RATE};
 use crate::progress::{self, Stage};
 use corpus::{Corpus, Inputs};
@@ -25,6 +25,49 @@ const WIDTH: usize = 64;
 enum Engine {
     Host(Box<AdamW>),
     Device(Box<device::Single>),
+}
+
+impl Engine {
+    fn new(net: &Net, rows: usize) -> Result<Self> {
+        Ok(match device::Single::new(net, rows, DECAY)? {
+            Some(single) => Engine::Device(Box::new(single)),
+            None => Engine::Host(Box::new(AdamW::new(&net.params, DECAY))),
+        })
+    }
+}
+
+fn run_epochs(
+    shape: &Epochs,
+    run: Run,
+    corpus: &Corpus,
+    net: &mut Net,
+    mut engine: Engine,
+    per_bin: usize,
+) -> Result<Trained> {
+    let trained = shape.run(run, |rng, others, (rate, momentum), _| {
+        let batch = corpus.batch(rng, others, per_bin);
+        let (loss, rows) = match &mut engine {
+            Engine::Host(optimiser) => {
+                let pass = net.forward(batch.features);
+                let (loss, gradient, rows) =
+                    loss::contrastive(pass.output.view(), &batch.labels, TEMPERATURE);
+                let grads = net.backward(&pass, gradient);
+                optimiser.update(&mut net.params, &grads, rate, momentum);
+                (loss, rows)
+            }
+            Engine::Device(single) => single.step(
+                &batch.features,
+                &batch.labels,
+                (rate, momentum),
+                TEMPERATURE,
+            )?,
+        };
+        Ok(Some((loss, batch.labels, rows)))
+    })?;
+    if let Engine::Device(single) = engine {
+        single.copy_into(net)?;
+    }
+    Ok(trained)
 }
 
 pub struct Labelled {
@@ -48,10 +91,7 @@ impl Labelled {
         let epochs = inputs.epochs;
         let mut schedule = Schedule::new(epochs * per_epoch, PEAK_RATE);
         let rows = corpus.bin_rows(per_bin) + 2 * CROP_BATCH;
-        let mut engine = match device::Single::new(&net, rows, DECAY)? {
-            Some(single) => Engine::Device(Box::new(single)),
-            None => Engine::Host(Box::new(AdamW::new(&net.params, DECAY))),
-        };
+        let engine = Engine::new(&net, rows)?;
         let progress = progress::stepped(Stage::LearningSpace, (epochs * per_epoch) as u64);
         let lengths = corpus.others.iter().map(|row| inputs.lengths[*row]);
         let mut draw = Draw::new(&lengths.collect::<Vec<_>>(), inputs.fast);
@@ -71,29 +111,7 @@ impl Labelled {
             offset,
             extra: &[],
         };
-        let trained = shape.run(run, |rng, others, (rate, momentum), _| {
-            let batch = corpus.batch(rng, others, per_bin);
-            let (loss, rows) = match &mut engine {
-                Engine::Host(optimiser) => {
-                    let pass = net.forward(batch.features);
-                    let (loss, gradient, rows) =
-                        loss::contrastive(pass.output.view(), &batch.labels, TEMPERATURE);
-                    let grads = net.backward(&pass, gradient);
-                    optimiser.update(&mut net.params, &grads, rate, momentum);
-                    (loss, rows)
-                }
-                Engine::Device(single) => single.step(
-                    &batch.features,
-                    &batch.labels,
-                    (rate, momentum),
-                    TEMPERATURE,
-                )?,
-            };
-            Ok(Some((loss, batch.labels, rows)))
-        })?;
-        if let Engine::Device(single) = engine {
-            single.copy_into(&mut net)?;
-        }
+        let trained = run_epochs(&shape, run, &corpus, &mut net, engine, per_bin)?;
         progress.set_message(format!(
             "{} contigs in {} bins and {} unbinned, {} of {epochs} epochs{}, loss {:.4}",
             corpus.held_rows,

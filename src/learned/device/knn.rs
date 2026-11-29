@@ -45,8 +45,10 @@ pub fn nearest(
     };
     let mark = device.mark();
     let found = measure(&device, base, queries, selves, coverage, k);
-    device.release(mark)?;
-    found.map(Some)
+    let released = device.release(mark);
+    let found = found?;
+    released?;
+    Ok(Some(found))
 }
 
 fn reals(device: &Device, values: &[f64]) -> Result<Ptr> {
@@ -57,6 +59,24 @@ fn reals(device: &Device, values: &[f64]) -> Result<Ptr> {
         false => device.upload(at, &values.iter().map(|v| *v as f32).collect::<Vec<_>>())?,
     }
     Ok(at)
+}
+
+impl Mixed {
+    fn upload(device: &Device, coverage: Option<Coverage>, query_rows: Ptr) -> Result<Self> {
+        Ok(match coverage {
+            Some(coverage) => {
+                device.upload(query_rows, coverage.rows)?;
+                Mixed {
+                    moments: reals(device, coverage.moments)?,
+                    presence: reals(device, coverage.presence)?,
+                    stride: coverage.presence.len() as i32,
+                    samples: coverage.samples as i32,
+                    terms: reals(device, coverage.terms)?,
+                }
+            }
+            None => Mixed::default(),
+        })
+    }
 }
 
 fn measure(
@@ -78,19 +98,7 @@ fn measure(
     device.upload(query_variance, queries.variance)?;
     device.upload(own, selves)?;
     let query_rows = floats(rows)?;
-    let mixed = match coverage {
-        Some(coverage) => {
-            device.upload(query_rows, coverage.rows)?;
-            Mixed {
-                moments: reals(device, coverage.moments)?,
-                presence: reals(device, coverage.presence)?,
-                stride: coverage.presence.len() as i32,
-                samples: coverage.samples as i32,
-                terms: reals(device, coverage.terms)?,
-            }
-        }
-        None => Mixed::default(),
-    };
+    let mixed = Mixed::upload(device, coverage, query_rows)?;
     let (distances, indices) = (floats(rows * k)?, floats(rows * k)?);
     device.upload(distances, &vec![f32::INFINITY; rows * k])?;
     device.upload(indices, &vec![NOBODY; rows * k])?;

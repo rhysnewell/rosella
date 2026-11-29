@@ -1,8 +1,8 @@
 use ndarray::{Array1, ArrayView2};
 use rayon::prelude::*;
 
-use crate::markers::replicon::DEPTH_FLOOR;
 use crate::quality::{Bars, Quality};
+use crate::recover::coherence::logs;
 
 const MARKER_FREE: f64 = 5.0;
 // MIMAG medium quality (Bowers et al. 2017).
@@ -45,10 +45,6 @@ struct Profile {
 }
 
 fn profile(members: &[usize], depths: ArrayView2<f64>, lengths: &[usize]) -> Profile {
-    let logs = members
-        .iter()
-        .map(|contig| depths.row(*contig).mapv(|depth| (depth + DEPTH_FLOOR).ln()))
-        .collect::<Vec<_>>();
     let weights = members
         .iter()
         .map(|contig| lengths[*contig] as f64)
@@ -56,8 +52,11 @@ fn profile(members: &[usize], depths: ArrayView2<f64>, lengths: &[usize]) -> Pro
     let total = weights.iter().sum::<f64>();
     let mean = Array1::from(crate::recover::coherence::centre(members, depths, lengths));
     let mut spread = Array1::zeros(depths.ncols());
-    for (log, weight) in logs.iter().zip(&weights) {
-        spread.scaled_add(weight / total, &(log - &mean).mapv(|gap| gap * gap));
+    for (contig, weight) in members.iter().zip(&weights) {
+        let share = weight / total;
+        for ((spread, log), mean) in spread.iter_mut().zip(logs(*contig, depths)).zip(&mean) {
+            *spread += share * ((log - mean) * (log - mean));
+        }
     }
     Profile {
         mean,

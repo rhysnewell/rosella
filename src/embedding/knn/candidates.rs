@@ -200,6 +200,10 @@ impl Candidates {
                 },
             );
         self.dedup();
+        self.mark_drawn_old(rows);
+    }
+
+    fn mark_drawn_old(&self, rows: &[Mutex<NeighbourList>]) {
         rows.par_iter().enumerate().for_each(|(i, entry)| {
             let mut list = entry.lock().unwrap();
             let drawn = self.new_of(i);

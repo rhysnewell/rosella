@@ -48,6 +48,35 @@ pub(crate) struct DeviceNet {
     clock: Clock,
 }
 
+fn layers(
+    device: &Device,
+    sizes: &[usize],
+    offsets: &[usize],
+    count: usize,
+    rows: usize,
+) -> Result<Vec<Layer>> {
+    let floats = |count: usize| device.alloc(count * FLOAT);
+    let mut running_at = 0;
+    let mut layers = Vec::with_capacity(count);
+    for at in 0..count {
+        let units = sizes[3 * at + 1];
+        layers.push(Layer {
+            units,
+            from: sizes[3 * at] / units,
+            weights: offsets[3 * at],
+            scale: offsets[3 * at + 1],
+            shift: offsets[3 * at + 2],
+            running: running_at,
+            normed: floats(rows * units)?,
+            active: floats(rows * units)?,
+            inverse: floats(units)?,
+            mean: floats(units)?,
+        });
+        running_at += 2 * units;
+    }
+    Ok(layers)
+}
+
 impl DeviceNet {
     pub(crate) fn new(
         device: Rc<Device>,
@@ -87,24 +116,7 @@ impl DeviceNet {
             .scan(0, |at, size| Some(std::mem::replace(at, *at + size)))
             .collect::<Vec<_>>();
         let count = (sizes.len() - 2) / 3;
-        let mut running_at = 0;
-        let mut layers = Vec::with_capacity(count);
-        for at in 0..count {
-            let units = sizes[3 * at + 1];
-            layers.push(Layer {
-                units,
-                from: sizes[3 * at] / units,
-                weights: offsets[3 * at],
-                scale: offsets[3 * at + 1],
-                shift: offsets[3 * at + 2],
-                running: running_at,
-                normed: floats(rows * units)?,
-                active: floats(rows * units)?,
-                inverse: floats(units)?,
-                mean: floats(units)?,
-            });
-            running_at += 2 * units;
-        }
+        let layers = layers(&device, &sizes, &offsets, count, rows)?;
         let width = sizes[3 * count + 1];
         let widest = layers
             .iter()
@@ -347,54 +359,68 @@ impl DeviceNet {
         device.product(1.0, (gradient, false), (last, false), 0.0, below)?;
         let mut spare = 1;
         for at in (0..self.layers.len()).rev() {
-            let layer = &self.layers[at];
-            let (units, count) = (layer.units, rows * layer.units);
-            let kept = if at == 0 { self.kept } else { 1.0 };
-            device.mask(spread(count), below.at, layer.active, count as i32, kept)?;
-            let (shift, scaled) = (self.grads.after(layer.shift), self.grads.after(layer.scale));
-            self.sums(below, None, shift)?;
-            self.sums(below, Some(layer.normed), scaled)?;
-            let scale = self.params.after(layer.scale);
-            let (normed, inverse, u) = (layer.normed, layer.inverse, units as i32);
-            device.rewrite(
-                spread(count),
-                below.at,
-                normed,
-                scale,
-                inverse,
-                shift,
-                scaled,
-                n,
-                u,
-            )?;
-            let weights = self.param(layer.weights, units, layer.from);
-            let next = match (at, input_from) {
-                (0, None) => None,
-                (0, Some(from)) => {
-                    let out = Table::new(self.input_gradient, rows, layer.from - from);
-                    let rest = weights.cols_from(from);
-                    device.product(1.0, (below, false), (rest, false), 0.0, out)?;
-                    None
-                }
-                _ => {
-                    let out = Table::new(self.scratch[spare], rows, layer.from);
-                    device.product(1.0, (below, false), (weights, false), 0.0, out)?;
-                    Some(out)
-                }
-            };
-            let weight_grad = self.grad(layer.weights, units, layer.from);
-            device.product(
-                1.0,
-                (below, true),
-                (self.below(at), false),
-                0.0,
-                weight_grad,
-            )?;
+            let next = self.layer_backward(at, below, spare, input_from)?;
             if let Some(next) = next {
                 (below, spare) = (next, 1 - spare);
             }
         }
         Ok(())
+    }
+
+    fn layer_backward(
+        &self,
+        at: usize,
+        below: Table,
+        spare: usize,
+        input_from: Option<usize>,
+    ) -> Result<Option<Table>> {
+        let device = &self.device;
+        let rows = self.rows;
+        let n = rows as i32;
+        let layer = &self.layers[at];
+        let (units, count) = (layer.units, rows * layer.units);
+        let kept = if at == 0 { self.kept } else { 1.0 };
+        device.mask(spread(count), below.at, layer.active, count as i32, kept)?;
+        let (shift, scaled) = (self.grads.after(layer.shift), self.grads.after(layer.scale));
+        self.sums(below, None, shift)?;
+        self.sums(below, Some(layer.normed), scaled)?;
+        let scale = self.params.after(layer.scale);
+        let (normed, inverse, u) = (layer.normed, layer.inverse, units as i32);
+        device.rewrite(
+            spread(count),
+            below.at,
+            normed,
+            scale,
+            inverse,
+            shift,
+            scaled,
+            n,
+            u,
+        )?;
+        let weights = self.param(layer.weights, units, layer.from);
+        let next = match (at, input_from) {
+            (0, None) => None,
+            (0, Some(from)) => {
+                let out = Table::new(self.input_gradient, rows, layer.from - from);
+                let rest = weights.cols_from(from);
+                device.product(1.0, (below, false), (rest, false), 0.0, out)?;
+                None
+            }
+            _ => {
+                let out = Table::new(self.scratch[spare], rows, layer.from);
+                device.product(1.0, (below, false), (weights, false), 0.0, out)?;
+                Some(out)
+            }
+        };
+        let weight_grad = self.grad(layer.weights, units, layer.from);
+        device.product(
+            1.0,
+            (below, true),
+            (self.below(at), false),
+            0.0,
+            weight_grad,
+        )?;
+        Ok(next)
     }
 
     pub(crate) fn update(&mut self, rate: f64, momentum: f64) -> Result<()> {

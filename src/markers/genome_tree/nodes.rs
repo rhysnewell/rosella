@@ -162,10 +162,6 @@ impl Tree {
         self.leaves.get(name).copied()
     }
 
-    pub fn uids(&self) -> impl Iterator<Item = &str> {
-        self.uids.iter().flatten().map(String::as_str)
-    }
-
     fn ancestors(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(self.parents[node], |at| self.parents[*at])
     }

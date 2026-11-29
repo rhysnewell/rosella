@@ -64,42 +64,8 @@ pub fn read_inputs(args: &RunArgs, settings: &Settings, origin: &Origin) -> Resu
     tables.read_links(args.graph.assembly_graph.as_deref())?;
     tables.read_bridges()?;
 
-    let data = args.markers.data.locate()?;
-    let annotator = Annotator {
-        assembly: args.assembly.clone(),
-        fragment_span: args.markers.marker_fragment_span,
-        cache: settings.marker_cache.clone(),
-        content: tables.content,
-        proteins: None,
-        panel: args.markers.auxiliary.prepare(data.as_ref())?,
-        checkm_tree: checkm_lineage(data.as_ref()),
-        viruses: Some(Arc::new(Viruses::shipped()?)),
-    };
-    let marking = {
-        let annotator = annotator.clone();
-        let names = tables.coverage.contig_names.clone();
-        let lengths = tables.coverage.contig_lengths.clone();
-        let floor = given.unwrap_or(cutoff);
-        // A cache entry serves the whole assembly, so only a run without one calls genes on
-        // the given bins alone.
-        let subset = (universe.is_some() && annotator.cache.is_none()).then(|| {
-            names
-                .iter()
-                .zip(&lengths)
-                .filter(|(_, length)| **length >= floor)
-                .map(|(name, _)| name.clone())
-                .collect::<Vec<_>>()
-        });
-        std::thread::spawn(move || {
-            crate::pool::install(|| {
-                let annotation = match &subset {
-                    Some(held) => annotator.annotate_named(held, "given.fna")?,
-                    None => annotator.annotate(floor..usize::MAX)?,
-                };
-                Ok(annotation.select_present(&names)?.with_lengths(lengths))
-            })
-        })
-    };
+    let annotator = annotator(args, settings, &tables)?;
+    let marking = start_marking(&annotator, &tables, universe.as_ref(), given, cutoff);
     let given = origin.place(&tables.coverage.contig_names, universe);
     let candidates = origin.candidates(&tables.coverage.contig_names);
 
@@ -109,6 +75,52 @@ pub fn read_inputs(args: &RunArgs, settings: &Settings, origin: &Origin) -> Resu
         marking,
         given,
         candidates,
+    })
+}
+
+fn annotator(args: &RunArgs, settings: &Settings, tables: &Tables) -> Result<Annotator> {
+    let data = args.markers.data.locate()?;
+    Ok(Annotator {
+        assembly: args.assembly.clone(),
+        fragment_span: args.markers.marker_fragment_span,
+        cache: settings.marker_cache.clone(),
+        content: tables.content,
+        proteins: None,
+        panel: args.markers.auxiliary.prepare(data.as_ref())?,
+        checkm_tree: checkm_lineage(data.as_ref()),
+        viruses: Some(Arc::new(Viruses::shipped()?)),
+    })
+}
+
+fn start_marking(
+    annotator: &Annotator,
+    tables: &Tables,
+    universe: Option<&HashSet<String>>,
+    given: Option<usize>,
+    cutoff: usize,
+) -> JoinHandle<Result<ContigMarkers>> {
+    let annotator = annotator.clone();
+    let names = tables.coverage.contig_names.clone();
+    let lengths = tables.coverage.contig_lengths.clone();
+    let floor = given.unwrap_or(cutoff);
+    // A cache entry serves the whole assembly, so only a run without one calls genes on
+    // the given bins alone.
+    let subset = (universe.is_some() && annotator.cache.is_none()).then(|| {
+        names
+            .iter()
+            .zip(&lengths)
+            .filter(|(_, length)| **length >= floor)
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    });
+    std::thread::spawn(move || {
+        crate::pool::install(|| {
+            let annotation = match &subset {
+                Some(held) => annotator.annotate_named(held, "given.fna")?,
+                None => annotator.annotate(floor..usize::MAX)?,
+            };
+            Ok(annotation.select_present(&names)?.with_lengths(lengths))
+        })
     })
 }
 

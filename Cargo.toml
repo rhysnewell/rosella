@@ -65,6 +65,9 @@ cudarc = { version = "0.19", default-features = false, features = ["std", "drive
 # gemm picks its AVX-512 kernels at run time, so x86-v4 is safe on any x86 box.
 gemm = { version = "0.19", default-features = false, features = ["std", "rayon", "x86-v4"] }
 
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
 [build-dependencies]
 cc = { version = "1.2", features = ["parallel"] }
 proc-macro2 = "1"

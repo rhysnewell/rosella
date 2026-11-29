@@ -156,7 +156,30 @@ fn minimap2() {
                 .flag("-fsigned-char");
         }
     };
-    let kernels: &[(&str, &[&str])] = match arch.as_str() {
+    let kernels = kernels(&arch);
+    let stamp = out.join("minimap2.stamp");
+    let print = format!(
+        "{arch}\n{}\n{}",
+        fingerprint(root),
+        std::fs::read_to_string(header).unwrap()
+    );
+    if std::fs::read_to_string(&stamp).ok().as_deref() != Some(print.as_str()) {
+        compile_library(root, &out, kernels, &configure);
+        std::fs::write(&stamp, print).unwrap();
+    }
+    cc::Build::new()
+        .file("src/external/minimap2_run.c")
+        .opt_level(2)
+        .debug(false)
+        .cargo_metadata(false)
+        .compile("rosella_minimap2");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=rosella_minimap2");
+    println!("cargo:rustc-link-lib=static=minimap2");
+}
+
+fn kernels(arch: &str) -> &'static [(&'static str, &'static [&'static str])] {
+    match arch {
         "x86_64" => &[
             ("sse41", &["-msse4.1", "-DKSW_CPU_DISPATCH"]),
             (
@@ -171,50 +194,39 @@ fn minimap2() {
         ],
         "aarch64" => &[("neon", &["-DKSW_SSE2_ONLY", "-D__SSE2__"])],
         other => panic!("rosella builds minimap2 for x86_64 and aarch64, not {other}"),
-    };
-    let stamp = out.join("minimap2.stamp");
-    let print = format!(
-        "{arch}\n{}\n{}",
-        fingerprint(root),
-        std::fs::read_to_string(header).unwrap()
-    );
-    if std::fs::read_to_string(&stamp).ok().as_deref() != Some(print.as_str()) {
-        let simd =
-            ["ksw2_extz2_sse.c", "ksw2_extd2_sse.c", "ksw2_exts2_sse.c"].map(|c| root.join(c));
-        let dispatch = root.join("ksw2_dispatch.c");
-        let mut library = cc::Build::new();
-        configure(&mut library);
-        for (name, flags) in kernels {
-            let mut kernel = cc::Build::new();
-            configure(&mut kernel);
-            kernel.out_dir(out.join(name)).files(&simd);
-            for flag in *flags {
-                kernel.flag(flag);
-            }
-            if *name == "sse41" {
-                kernel.file(&dispatch);
-            }
-            library.objects(kernel.compile_intermediates());
-        }
-        library
-            .files(
-                sources(root)
-                    .into_iter()
-                    .filter(|path| !simd.contains(path) && *path != dispatch),
-            )
-            .define("main", "rosella_minimap2_main")
-            .compile("minimap2");
-        std::fs::write(&stamp, print).unwrap();
     }
-    cc::Build::new()
-        .file("src/external/minimap2_run.c")
-        .opt_level(2)
-        .debug(false)
-        .cargo_metadata(false)
-        .compile("rosella_minimap2");
-    println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=rosella_minimap2");
-    println!("cargo:rustc-link-lib=static=minimap2");
+}
+
+fn compile_library(
+    root: &Path,
+    out: &Path,
+    kernels: &[(&str, &[&str])],
+    configure: &impl Fn(&mut cc::Build),
+) {
+    let simd = ["ksw2_extz2_sse.c", "ksw2_extd2_sse.c", "ksw2_exts2_sse.c"].map(|c| root.join(c));
+    let dispatch = root.join("ksw2_dispatch.c");
+    let mut library = cc::Build::new();
+    configure(&mut library);
+    for (name, flags) in kernels {
+        let mut kernel = cc::Build::new();
+        configure(&mut kernel);
+        kernel.out_dir(out.join(name)).files(&simd);
+        for flag in *flags {
+            kernel.flag(flag);
+        }
+        if *name == "sse41" {
+            kernel.file(&dispatch);
+        }
+        library.objects(kernel.compile_intermediates());
+    }
+    library
+        .files(
+            sources(root)
+                .into_iter()
+                .filter(|path| !simd.contains(path) && *path != dispatch),
+        )
+        .define("main", "rosella_minimap2_main")
+        .compile("minimap2");
 }
 
 // The marker annotation only changes when the gene caller does, so the cache key reads the

@@ -85,13 +85,23 @@ fn flat(values: &Array1<f32>) -> &[f32] {
 pub fn normalise(
     mut table: Array2<f32>,
     running: &mut Running,
-    (scale, shift): (&Array1<f32>, &Array1<f32>),
+    affine: (&Array1<f32>, &Array1<f32>),
     drop: Option<(f32, u64)>,
 ) -> Normed {
+    let (mean, inverse) = moments(&table, running);
+    let active = activate(&mut table, &mean, &inverse, affine, drop);
+    Normed {
+        normed: table,
+        inverse,
+        active,
+    }
+}
+
+fn moments(table: &Array2<f32>, running: &mut Running) -> (Vec<f32>, Array1<f32>) {
     let (rows, columns) = table.dim();
     let mean = column_sums(rows, columns, |at, sums| {
         sums.iter_mut()
-            .zip(row(&table, at))
+            .zip(row(table, at))
             .for_each(|(sum, value)| *sum += f64::from(*value));
     })
     .into_iter()
@@ -99,7 +109,7 @@ pub fn normalise(
     .collect::<Vec<_>>();
     let variance = column_sums(rows, columns, |at, sums| {
         sums.iter_mut()
-            .zip(row(&table, at))
+            .zip(row(table, at))
             .zip(&mean)
             .for_each(|((sum, value), mean)| *sum += (f64::from(*value) - mean).powi(2));
     })
@@ -116,11 +126,27 @@ pub fn normalise(
         .iter()
         .map(|variance| (1.0 / (variance + EPSILON).sqrt()) as f32)
         .collect::<Array1<f32>>();
-    let mean = mean.iter().map(|mean| *mean as f32).collect::<Vec<_>>();
+    (mean.iter().map(|mean| *mean as f32).collect(), inverse)
+}
+
+fn activate(
+    table: &mut Array2<f32>,
+    mean: &[f32],
+    inverse: &Array1<f32>,
+    (scale, shift): (&Array1<f32>, &Array1<f32>),
+    drop: Option<(f32, u64)>,
+) -> Array2<f32> {
+    let (rows, columns) = table.dim();
+    assert!(
+        scale.len() == columns && shift.len() == columns,
+        "a table of {columns} columns needs one scale and shift each, not {} and {}",
+        scale.len(),
+        shift.len()
+    );
     let kept = dropout_scale(drop);
     let bar = dropout_bar(drop);
     let mut active = Array2::<f32>::uninit((rows, columns));
-    rows_mut(&mut table)
+    rows_mut(table)
         .zip(
             active
                 .as_slice_mut()
@@ -132,8 +158,8 @@ pub fn normalise(
             let terms = values
                 .iter_mut()
                 .zip(active.iter_mut())
-                .zip(&mean)
-                .zip(flat(&inverse))
+                .zip(mean)
+                .zip(flat(inverse))
                 .zip(flat(scale))
                 .zip(flat(shift));
             match bar {
@@ -156,11 +182,9 @@ pub fn normalise(
                 }
             }
         });
-    Normed {
-        normed: table,
-        inverse,
-        active: unsafe { active.assume_init() },
-    }
+    // SAFETY: mean and inverse come from the table's own columns and the assert pins scale and
+    // shift to them, so the zip writes every cell of every row.
+    unsafe { active.assume_init() }
 }
 
 pub fn dropout_scale(drop: Option<(f32, u64)>) -> f32 {

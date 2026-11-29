@@ -1,8 +1,10 @@
 use std::collections::{BinaryHeap, HashSet};
 
+use anyhow::Result;
 use log::debug;
 use rayon::prelude::*;
 
+use crate::clustering::clusterer::Partitioning;
 use crate::embedding::knn::KnnGraph;
 use crate::quality::Quality;
 use crate::refine::dissolve::{
@@ -48,33 +50,49 @@ fn rungs_of(
     first: Option<&Built>,
     ledger: &mut DissolveLedger,
     search: &dyn PoolSearcher,
-) -> Option<(Vec<Vec<usize>>, Built)> {
+) -> Result<(Vec<Vec<usize>>, Built)> {
     let built = match first.and_then(|first| reuse(pool, first)) {
         Some(built) => built,
-        None => match search.neighbours(pool, settings.n_neighbours, view) {
-            Ok((knn, order)) => {
-                debug!("Pool graph: built for {} contigs", pool.len());
-                Built { knn, order }
-            }
-            Err(error) => {
-                crate::warn_once!("Pool embedding: {error}", "Pool embedding: {error}");
-                return None;
-            }
-        },
+        None => {
+            let (knn, order) = search.neighbours(pool, settings.n_neighbours, view);
+            debug!("Pool graph: built for {} contigs", pool.len());
+            Built { knn, order }
+        }
     };
-    let mut candidates = Vec::new();
-    {
-        let _timer = crate::timing::scope("linkage");
-        let found = crate::refine::linkage::candidates(
-            &built.knn,
-            &built.order,
-            |contig| pot.length(contig),
-            settings.bars.piece(),
-            settings.max_bin_size,
-        );
-        ledger.search.linkage += found.len();
-        candidates.extend(found);
+    let mut candidates = linked(pot, &built, settings, ledger);
+    for results in partitioned(&built, settings, search) {
+        ledger.search.rounds += 1;
+        for result in results? {
+            ledger.search.noise += result.outliers.len();
+            candidates.extend(result.cluster_map.into_values().map(sorted));
+        }
     }
+    Ok((candidates, built))
+}
+
+fn linked(
+    pot: &Pot,
+    built: &Built,
+    settings: DissolveSettings,
+    ledger: &mut DissolveLedger,
+) -> Vec<Vec<usize>> {
+    let _timer = crate::timing::scope("linkage");
+    let found = crate::refine::linkage::candidates(
+        &built.knn,
+        &built.order,
+        |contig| pot.length(contig),
+        settings.bars.piece(),
+        settings.max_bin_size,
+    );
+    ledger.search.linkage += found.len();
+    found
+}
+
+fn partitioned(
+    built: &Built,
+    settings: DissolveSettings,
+    search: &dyn PoolSearcher,
+) -> Vec<Result<Vec<Partitioning>>> {
     let mut last = 0;
     let mut rounds = Vec::new();
     for round in 0..settings.rounds.max(1) {
@@ -89,7 +107,7 @@ fn rungs_of(
     }
     // No round reads another's result, so they run side by side and are read back in order.
     // One round's ladder alone leaves most of a large node idle behind its slowest rung.
-    let found = rounds
+    rounds
         .par_iter()
         .map(|(round, width)| {
             let truncated;
@@ -102,22 +120,7 @@ fn rungs_of(
             };
             search.partition(graph, &built.order, *round)
         })
-        .collect::<Vec<_>>();
-    for results in found {
-        let results = match results {
-            Ok(results) => results,
-            Err(error) => {
-                crate::warn_once!("Pool partition: {error}", "Pool partition: {error}");
-                break;
-            }
-        };
-        ledger.search.rounds += 1;
-        for result in results {
-            ledger.search.noise += result.outliers.len();
-            candidates.extend(result.cluster_map.into_values().map(sorted));
-        }
-    }
-    Some((candidates, built))
+        .collect()
 }
 
 fn propose(
@@ -126,11 +129,11 @@ fn propose(
     run: &mut PoolRun<'_>,
     first: &mut [Option<Built>; POOL_VIEWS.len()],
     search: &dyn PoolSearcher,
-) -> Vec<Vec<usize>> {
+) -> Result<Vec<Vec<usize>>> {
     let mut candidates = Vec::new();
     let mut per_view = Vec::new();
     for (index, view) in run.views.iter().enumerate() {
-        let Some((mut found, built)) = rungs_of(
+        let (mut found, built) = rungs_of(
             pot,
             pool,
             *view,
@@ -138,9 +141,7 @@ fn propose(
             first[index].as_ref(),
             run.ledger,
             search,
-        ) else {
-            continue;
-        };
+        )?;
         first[index].get_or_insert(built);
         dedupe(&mut found);
         per_view.push((*view, found));
@@ -154,7 +155,7 @@ fn propose(
     for (_, found) in per_view {
         candidates.extend(found);
     }
-    candidates
+    Ok(candidates)
 }
 
 fn dedupe(candidates: &mut Vec<Vec<usize>>) {
@@ -357,7 +358,7 @@ pub fn ranked(
     pool: &mut HashSet<usize>,
     run: &mut PoolRun<'_>,
     search: &dyn PoolSearcher,
-) -> Vec<Vec<usize>> {
+) -> Result<Vec<Vec<usize>>> {
     let settings = run.settings;
     let progress = crate::progress::hold(crate::progress::counted(
         crate::progress::Stage::RescuingUnbinned,
@@ -372,7 +373,7 @@ pub fn ranked(
         if pool.len() < crate::refine::dissolve::MIN_RESCUE_CONTIGS {
             break;
         }
-        let mut candidates = propose(pot, pool, run, &mut first, search);
+        let mut candidates = propose(pot, pool, run, &mut first, search)?;
         dedupe(&mut candidates);
         run.ledger.search.proposed += candidates.len();
 
@@ -409,5 +410,5 @@ pub fn ranked(
         leave(pool, &taken);
         promoted.extend(taken);
     }
-    promoted
+    Ok(promoted)
 }

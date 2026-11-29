@@ -13,7 +13,6 @@ pub enum SplitRejection {
 pub struct Rejections {
     pub too_few_contigs: usize,
     pub no_trigger: usize,
-    pub no_clustering: usize,
     pub single_cluster: usize,
     pub all_noise: usize,
     pub not_tighter: usize,
@@ -37,11 +36,10 @@ impl std::fmt::Display for Rejections {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "too few contigs {}, no trigger {}, no clustering {}, single cluster {}, \
-             all noise {}, pieces not tighter {}, shredded {}, one mode {}",
+            "too few contigs {}, no trigger {}, single cluster {}, all noise {}, \
+             pieces not tighter {}, shredded {}, one mode {}",
             self.too_few_contigs,
             self.no_trigger,
-            self.no_clustering,
             self.single_cluster,
             self.all_noise,
             self.not_tighter,

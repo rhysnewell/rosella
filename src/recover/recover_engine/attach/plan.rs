@@ -49,28 +49,9 @@ impl RecoverEngine {
                 );
                 break;
             }
-            self.load(band.iter().max().map_or(0, |last| last + 1))?;
-            let loaded = self.tables.tnf.kmer_table.nrows();
-            let next = spans
-                .get(at + 1)
-                .and_then(|next| order[next.clone()].iter().max());
-            if let Some(last) = next.filter(|last| **last >= loaded) {
-                self.tables.read_ahead(loaded..last + 1);
-            }
+            self.load_band(order, band, spans.get(at + 1))?;
             let (joins, marked) = self.marked_joins(down, &open, span.end);
-            let share_of = joins
-                .iter()
-                .map(|(contig, _, share)| (*contig, *share))
-                .collect::<HashMap<_, _>>();
-            let pairs = joins
-                .iter()
-                .map(|(contig, bin, _)| (*contig, *bin))
-                .collect::<Vec<_>>();
-            let seen = self.marker_evidence(bins, &pairs);
-            let Some(needs) = bar.add(
-                seen.iter()
-                    .map(|seen| (share_of[&seen.contig], seen.in_place, seen.complete)),
-            ) else {
+            let Some(needs) = self.share_needs(bins, &joins, &mut bar) else {
                 debug!("Attach stops at {low} bp: no share reads under half foreign");
                 break;
             };
@@ -87,6 +68,42 @@ impl RecoverEngine {
             bars.push(needs);
         }
         Ok(bars)
+    }
+
+    fn load_band(
+        &mut self,
+        order: &[usize],
+        band: &[usize],
+        next: Option<&Range<usize>>,
+    ) -> Result<()> {
+        self.load(band.iter().max().map_or(0, |last| last + 1))?;
+        let loaded = self.tables.tnf.kmer_table.nrows();
+        let next = next.and_then(|next| order[next.clone()].iter().max());
+        if let Some(last) = next.filter(|last| **last >= loaded) {
+            self.tables.read_ahead(loaded..last + 1);
+        }
+        Ok(())
+    }
+
+    fn share_needs(
+        &self,
+        bins: &BTreeMap<usize, Vec<usize>>,
+        joins: &[(usize, usize, f32)],
+        bar: &mut Bar,
+    ) -> Option<f32> {
+        let share_of = joins
+            .iter()
+            .map(|(contig, _, share)| (*contig, *share))
+            .collect::<HashMap<_, _>>();
+        let pairs = joins
+            .iter()
+            .map(|(contig, bin, _)| (*contig, *bin))
+            .collect::<Vec<_>>();
+        let seen = self.marker_evidence(bins, &pairs);
+        bar.add(
+            seen.iter()
+                .map(|seen| (share_of[&seen.contig], seen.in_place, seen.complete)),
+        )
     }
 
     // A contig with a marker is coding and prokaryotic, so it joins at least as often as its band

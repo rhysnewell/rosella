@@ -71,7 +71,25 @@ pub fn partners(
     let prior = shares.iter().sum::<f64>() / shares.len() as f64;
     let odds = (1.0 - prior).ln() - prior.ln();
 
-    let partners = (0..n)
+    Some(weighted_partners(
+        coverage,
+        &neighbours,
+        &log_same,
+        &log_other,
+        odds,
+        k,
+    ))
+}
+
+fn weighted_partners(
+    coverage: &[&[f64]],
+    neighbours: &[usize],
+    log_same: &[f64],
+    log_other: &[f64],
+    odds: f64,
+    k: usize,
+) -> Vec<Partners> {
+    (0..coverage.len())
         .map(|contig| {
             let weights = (0..k)
                 .map(|at| {
@@ -92,8 +110,7 @@ pub fn partners(
                 .collect();
             Partners { rows, weights }
         })
-        .collect();
-    Some(partners)
+        .collect()
 }
 
 pub struct Partners {

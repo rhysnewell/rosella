@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
+use anyhow::Result;
 use log::debug;
 use rayon::prelude::*;
 
@@ -90,7 +91,7 @@ impl<'a> Refiner<'a> {
         self
     }
 
-    pub fn run(mut self) -> Refined {
+    pub fn run(mut self) -> Result<Refined> {
         let stats = self.bin_stats();
         let thresholds = Thresholds::from_bins(stats.values());
         let pending = self.refined.bins.keys().copied().collect::<Vec<_>>();
@@ -118,7 +119,7 @@ impl<'a> Refiner<'a> {
                 progress.inc(1);
                 proposal
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         crate::progress::done(&progress);
         let mut tally = Tally::default();
         for (bin_id, proposal) in pending.into_iter().zip(proposals) {
@@ -135,7 +136,7 @@ impl<'a> Refiner<'a> {
         debug!("Splits refused: {}", tally.rejections);
         debug!("Split levels: {}", describe_levels(&thresholds));
         debug!("Bar reached by: {}", tally.triggers);
-        self.refined
+        Ok(self.refined)
     }
 
     // Every bin, since the levels a bin is judged against are a quantile over all of them.
@@ -159,11 +160,6 @@ impl<'a> Refiner<'a> {
             }
             Proposal::NoTrigger => {
                 tally.rejections.no_trigger += 1;
-                return false;
-            }
-            Proposal::NoClustering(trigger) => {
-                tally.triggers.record(trigger);
-                tally.rejections.no_clustering += 1;
                 return false;
             }
             Proposal::Rejected(trigger, rejection) => {

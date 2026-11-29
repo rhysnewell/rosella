@@ -149,8 +149,10 @@ impl NeighbourList {
     }
 
     fn sorts_before(&self, position: usize, distance: f64, index: u32) -> bool {
-        self.dists[position] < distance
-            || (self.dists[position] == distance && self.indices[position] < index)
+        self.dists[position]
+            .total_cmp(&distance)
+            .then(self.indices[position].cmp(&index))
+            .is_lt()
     }
 
     fn push(&mut self, distance: f64, index: u32) {

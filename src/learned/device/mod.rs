@@ -63,6 +63,19 @@ impl Ptr {
     }
 }
 
+/// # Safety
+/// Every bit pattern of the type's size must be a valid value, since a download copies device bytes.
+pub(crate) unsafe trait Plain: Copy + Default {}
+
+macro_rules! plain {
+    ($($kind:ty),*) => {$(
+        // SAFETY: every bit pattern of this primitive number is a valid value.
+        unsafe impl Plain for $kind {}
+    )*};
+}
+
+plain!(f32, f64, u32, i32);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Launch {
     groups: (u32, u32),
@@ -106,6 +119,12 @@ impl Table {
             cols,
             stride: cols,
         }
+    }
+
+    fn bytes(self) -> usize {
+        self.rows.checked_sub(1).map_or(0, |last| {
+            (last * self.stride + self.cols) * size_of::<f32>()
+        })
     }
 
     fn cols_from(self, column: usize) -> Self {

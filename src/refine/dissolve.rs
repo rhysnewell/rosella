@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use anyhow::Result;
-use log::warn;
+use anyhow::{Context, Result};
 
 use crate::clustering::clusterer::{Partitioning, placed_once};
 use crate::embedding::features::ContigFeatures;
@@ -70,7 +69,7 @@ pub trait PoolSearcher: Sync {
         pool: &HashSet<usize>,
         n_neighbours: usize,
         view: PoolView,
-    ) -> Result<(KnnGraph, Vec<usize>)>;
+    ) -> (KnnGraph, Vec<usize>);
 
     fn partition(
         &self,
@@ -136,41 +135,55 @@ pub fn dissolve(
     bins: &mut BTreeMap<usize, Vec<usize>>,
     unbinned: &mut Vec<usize>,
     search: &dyn PoolSearcher,
-) -> DissolveLedger {
-    let PoolInputs {
-        features,
-        quality,
-        settings,
-    } = inputs;
+) -> Result<DissolveLedger> {
+    let features = inputs.features;
     let mut ledger = DissolveLedger {
-        genomes: settings.genomes,
+        genomes: inputs.settings.genomes,
         ..DissolveLedger::default()
     };
-    let dissolved = dissolving(features, quality, bins, settings, &mut ledger);
-
+    let dissolved = dissolving(features, inputs.quality, bins, inputs.settings, &mut ledger);
     let mut pool = unbinned.iter().copied().collect::<HashSet<_>>();
     for (_, contigs) in &dissolved {
         pool.extend(contigs.iter().copied());
     }
     ledger.pool = Mass::of(features, &pool);
-
     if pool.len() < MIN_RESCUE_CONTIGS {
-        return ledger;
+        return Ok(ledger);
     }
     let handed = pool.clone();
+    let promoted = promote(&inputs, &dissolved, &mut pool, &mut ledger, search)?;
+    if promoted.is_empty() {
+        return Ok(ledger);
+    }
+    placed_once(promoted.iter().flatten().copied(), &handed)
+        .context("the pool's bins do not hold each contig it was handed once")?;
+    settle(features, bins, dissolved, promoted, &mut pool, &mut ledger);
+    ledger.placed.left = Mass::of(features, &pool);
+    *unbinned = sorted(pool);
+    Ok(ledger)
+}
+
+fn promote(
+    inputs: &PoolInputs<'_>,
+    dissolved: &[(usize, Vec<usize>)],
+    pool: &mut HashSet<usize>,
+    ledger: &mut DissolveLedger,
+    search: &dyn PoolSearcher,
+) -> Result<Vec<Vec<usize>>> {
+    let (features, quality, settings) = (inputs.features, inputs.quality, inputs.settings);
     let pot = Pot::new(
         features,
         quality,
         settings.bars.worth,
         settings.bars.piece(),
-        &dissolved,
+        dissolved,
     );
     let mut run = PoolRun {
         settings,
         views: pool_views(features),
-        ledger: &mut ledger,
+        ledger,
     };
-    let promoted = ranked(&pot, &mut pool, &mut run, search);
+    let promoted = ranked(&pot, pool, &mut run, search)?;
     let judge = crate::refine::restore::Judge {
         features,
         quality,
@@ -178,33 +191,38 @@ pub fn dissolve(
         accept: settings.bars.at(0),
         tier: settings.bars.tier(),
     };
-    let held = crate::refine::restore::restore(&judge, settings.bars.worth, &dissolved, promoted);
-    ledger.claims.restored = held.bins;
+    let held = crate::refine::restore::restore(&judge, settings.bars.worth, dissolved, promoted);
+    run.ledger.claims.restored = held.bins;
     pool.extend(held.released);
     let mut promoted = held.promoted;
     if promoted.is_empty() {
-        return ledger;
+        return Ok(promoted);
     }
     let folded = crate::refine::foldback::fold_back(
         features,
         quality,
         settings.bars.worth,
         settings.bars.reported(),
-        &dissolved,
+        dissolved,
         &mut promoted,
     );
-    ledger.placed.folded = Mass::of(features, &folded);
+    run.ledger.placed.folded = Mass::of(features, &folded);
     for contig in &folded {
         pool.remove(contig);
     }
     // Bin ids follow this order, so it rests on each bin's first contig.
     promoted.sort_unstable_by_key(|contigs| contigs.first().copied().unwrap_or(usize::MAX));
+    Ok(promoted)
+}
 
-    if let Err(error) = placed_once(promoted.iter().flatten().copied(), &handed) {
-        warn!("Pool: {error} (bins unchanged)");
-        return ledger;
-    }
-
+fn settle(
+    features: &ContigFeatures,
+    bins: &mut BTreeMap<usize, Vec<usize>>,
+    dissolved: Vec<(usize, Vec<usize>)>,
+    promoted: Vec<Vec<usize>>,
+    pool: &mut HashSet<usize>,
+    ledger: &mut DissolveLedger,
+) {
     let next_bin_id = bins.keys().max().map_or(0, |id| id + 1);
     let mut claimed = HashSet::new();
     ledger.claims.promoted = promoted.len();
@@ -213,7 +231,6 @@ pub fn dissolve(
         claimed.extend(contigs.iter().copied());
         bins.insert(next_bin_id + offset, contigs);
     }
-
     for (bin_id, contigs) in dissolved {
         let kept = remaining(&contigs, &claimed);
         if kept.is_empty() {
@@ -227,8 +244,4 @@ pub fn dissolve(
         }
         bins.insert(bin_id, kept);
     }
-
-    ledger.placed.left = Mass::of(features, &pool);
-    *unbinned = sorted(pool);
-    ledger
 }

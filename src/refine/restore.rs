@@ -83,28 +83,8 @@ pub fn restore(
     dissolved: &[(usize, Vec<usize>)],
     promoted: Vec<Vec<usize>>,
 ) -> Restored {
-    let origin = owners(dissolved.iter().map(|(bin, contigs)| (*bin, contigs)));
-    let draws = promoted
-        .iter()
-        .map(|contigs| {
-            contigs
-                .iter()
-                .filter_map(|contig| origin.get(contig))
-                .copied()
-                .collect::<HashSet<_>>()
-        })
-        .collect::<Vec<_>>();
-
-    let mut order = dissolved
-        .iter()
-        .map(|entry| (held.quality.score(&entry.1), entry))
-        .collect::<Vec<_>>();
-    order.sort_by(|(ours, (left, _)), (theirs, (right, _))| {
-        theirs
-            .score(worth)
-            .total_cmp(&ours.score(worth))
-            .then(left.cmp(right))
-    });
+    let draws = draws(dissolved, &promoted);
+    let order = order(held, worth, dissolved);
 
     // Rebuilding the live set for every dissolved bin was quadratic in the promoted contigs.
     let mut live = HashMap::<usize, usize>::new();
@@ -130,34 +110,8 @@ pub fn restore(
             continue;
         }
 
-        let touched = pieces
-            .iter()
-            .flat_map(|at| draws[*at].iter().copied())
-            .collect::<HashSet<_>>();
-
-        let mut freed = HashMap::<usize, usize>::new();
-        for contig in pieces.iter().flat_map(|at| &promoted[*at]) {
-            *freed.entry(*contig).or_default() += 1;
-        }
-        let held_now = |contig: &usize| live.get(contig).is_some_and(|count| *count > 0);
-        let held_after = |contig: &usize| {
-            live.get(contig).copied().unwrap_or(0) > freed.get(contig).copied().unwrap_or(0)
-        };
-
-        let mut keep = pieces
-            .iter()
-            .map(|at| promoted[*at].clone())
-            .collect::<Vec<_>>();
-        let mut revert = vec![contigs.clone()];
-        for (other, theirs) in dissolved
-            .iter()
-            .filter(|(other, _)| touched.contains(other))
-        {
-            keep.push(kept(theirs, |contig| !held_now(contig)));
-            if other != bin {
-                revert.push(kept(theirs, |contig| !held_after(contig)));
-            }
-        }
+        let (keep, revert) =
+            keep_and_revert(dissolved, &promoted, &draws, &live, &pieces, bin, contigs);
         let (back, pieces_state) = (held.state(worth, &revert), held.state(worth, &keep));
         if quality.completeness >= held.accept.completeness * 0.9 {
             debug!(
@@ -175,6 +129,87 @@ pub fn restore(
         bins += 1;
     }
 
+    let (promoted, released) = released(promoted, &dropped);
+    Restored {
+        promoted,
+        released,
+        bins,
+    }
+}
+
+fn draws(dissolved: &[(usize, Vec<usize>)], promoted: &[Vec<usize>]) -> Vec<HashSet<usize>> {
+    let origin = owners(dissolved.iter().map(|(bin, contigs)| (*bin, contigs)));
+    promoted
+        .iter()
+        .map(|contigs| {
+            contigs
+                .iter()
+                .filter_map(|contig| origin.get(contig))
+                .copied()
+                .collect::<HashSet<_>>()
+        })
+        .collect()
+}
+
+fn order<'a>(
+    held: &Judge,
+    worth: f64,
+    dissolved: &'a [(usize, Vec<usize>)],
+) -> Vec<(Quality, &'a (usize, Vec<usize>))> {
+    let mut order = dissolved
+        .iter()
+        .map(|entry| (held.quality.score(&entry.1), entry))
+        .collect::<Vec<_>>();
+    order.sort_by(|(ours, (left, _)), (theirs, (right, _))| {
+        theirs
+            .score(worth)
+            .total_cmp(&ours.score(worth))
+            .then(left.cmp(right))
+    });
+    order
+}
+
+fn keep_and_revert(
+    dissolved: &[(usize, Vec<usize>)],
+    promoted: &[Vec<usize>],
+    draws: &[HashSet<usize>],
+    live: &HashMap<usize, usize>,
+    pieces: &[usize],
+    bin: &usize,
+    contigs: &[usize],
+) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let touched = pieces
+        .iter()
+        .flat_map(|at| draws[*at].iter().copied())
+        .collect::<HashSet<_>>();
+
+    let mut freed = HashMap::<usize, usize>::new();
+    for contig in pieces.iter().flat_map(|at| &promoted[*at]) {
+        *freed.entry(*contig).or_default() += 1;
+    }
+    let held_now = |contig: &usize| live.get(contig).is_some_and(|count| *count > 0);
+    let held_after = |contig: &usize| {
+        live.get(contig).copied().unwrap_or(0) > freed.get(contig).copied().unwrap_or(0)
+    };
+
+    let mut keep = pieces
+        .iter()
+        .map(|at| promoted[*at].clone())
+        .collect::<Vec<_>>();
+    let mut revert = vec![contigs.to_vec()];
+    for (other, theirs) in dissolved
+        .iter()
+        .filter(|(other, _)| touched.contains(other))
+    {
+        keep.push(kept(theirs, |contig| !held_now(contig)));
+        if other != bin {
+            revert.push(kept(theirs, |contig| !held_after(contig)));
+        }
+    }
+    (keep, revert)
+}
+
+fn released(promoted: Vec<Vec<usize>>, dropped: &HashSet<usize>) -> (Vec<Vec<usize>>, Vec<usize>) {
     let mut released = Vec::new();
     let promoted = promoted
         .into_iter()
@@ -187,11 +222,7 @@ pub fn restore(
             false => Some(contigs),
         })
         .collect();
-    Restored {
-        promoted,
-        released,
-        bins,
-    }
+    (promoted, released)
 }
 
 fn release(pieces: &[usize], promoted: &[Vec<usize>], live: &mut HashMap<usize, usize>) {

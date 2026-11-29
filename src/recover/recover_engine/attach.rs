@@ -54,6 +54,28 @@ impl Down<'_> {
     }
 }
 
+fn take_joins(
+    walked: &Walked,
+    refused: &HashSet<usize>,
+    bins: &mut BTreeMap<usize, Vec<usize>>,
+    unbinned: &mut HashSet<usize>,
+) -> usize {
+    let mut taken = 0;
+    for (contig, bin) in walked
+        .joins
+        .iter()
+        .filter(|(_, bin)| !refused.contains(bin))
+    {
+        unbinned.remove(contig);
+        bins.entry(*bin).or_default().push(*contig);
+        taken += 1;
+    }
+    for contigs in bins.values_mut() {
+        contigs.sort_unstable();
+    }
+    taken
+}
+
 impl RecoverEngine {
     // Rows under the cutoff are read only as the walk reaches their band, since a walk that stops
     // early would otherwise hold millions of short contigs it never looks at.
@@ -66,7 +88,7 @@ impl RecoverEngine {
         let names = &self.tables.coverage.contig_names[loaded..through];
         let composition = match &self.tables.learned {
             Some(learned) => {
-                let _gpu = crate::learned::gemm::gpu(self.settings.gpu);
+                let _gpu = crate::learned::gemm::gpu(self.settings.gpu)?;
                 let _timer = crate::timing::scope("learned_embed");
                 learned.embed(composition.view(), coverage.view())
             }
@@ -116,44 +138,9 @@ impl RecoverEngine {
             bin_of: &bin_of,
             ballots: &ballots,
         };
-        let (spans, bars) = match given {
-            Some(_) => (std::iter::once(0..order.len()).collect(), vec![0.5]),
-            None => {
-                let spans = bands(
-                    &order.iter().map(|at| lengths[*at]).collect::<Vec<_>>(),
-                    long_graph.indices.nrows(),
-                );
-                let bars = self.plan(&down, &spans, bins, worth)?;
-                (spans, bars)
-            }
-        };
-        let walked = match bars.len() {
-            0 => Walked {
-                floor: self.settings.lengths.cutoff,
-                ..Walked::default()
-            },
-            searched => {
-                let among = {
-                    let _timer = crate::timing::scope("attach");
-                    self.among(&order[..spans[searched - 1].end])
-                };
-                self.walk_down(&down, bins, &spans, &bars, &among)
-            }
-        };
+        let walked = self.walk_bands(&down, bins, worth, given)?;
         let refused = self.refused(&walked.evidence);
-        let mut taken = 0;
-        for (contig, bin) in walked
-            .joins
-            .iter()
-            .filter(|(_, bin)| !refused.contains(bin))
-        {
-            unbinned.remove(contig);
-            bins.entry(*bin).or_default().push(*contig);
-            taken += 1;
-        }
-        for contigs in bins.values_mut() {
-            contigs.sort_unstable();
-        }
+        let taken = take_joins(&walked, &refused, bins, unbinned);
         debug!(
             "Attach: {} of {} parked contigs from {} bp placed, {} bins refused, {taken} joined",
             walked.joins.len(),
@@ -163,6 +150,41 @@ impl RecoverEngine {
         );
         progress::done(&progress);
         Ok(given.unwrap_or(walked.floor))
+    }
+
+    fn walk_bands(
+        &mut self,
+        down: &Down,
+        bins: &BTreeMap<usize, Vec<usize>>,
+        worth: Worth,
+        given: Option<usize>,
+    ) -> Result<Walked> {
+        let (order, long_graph) = (down.order, down.long_graph);
+        let lengths = &self.tables.coverage.contig_lengths;
+        let (spans, bars) = match given {
+            Some(_) => (std::iter::once(0..order.len()).collect(), vec![0.5]),
+            None => {
+                let spans = bands(
+                    &order.iter().map(|at| lengths[*at]).collect::<Vec<_>>(),
+                    long_graph.indices.nrows(),
+                );
+                let bars = self.plan(down, &spans, bins, worth)?;
+                (spans, bars)
+            }
+        };
+        Ok(match bars.len() {
+            0 => Walked {
+                floor: self.settings.lengths.cutoff,
+                ..Walked::default()
+            },
+            searched => {
+                let among = {
+                    let _timer = crate::timing::scope("attach");
+                    self.among(&order[..spans[searched - 1].end])
+                };
+                self.walk_down(down, bins, &spans, &bars, &among)
+            }
+        })
     }
 
     fn nearest_long(&self, knn: &KnnGraph, band: &[usize]) -> KnnGraph {

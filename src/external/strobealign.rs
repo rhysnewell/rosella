@@ -270,7 +270,10 @@ fn map_part(
             indexed.as_secs_f64(),
             (started.elapsed() - indexed).as_secs_f64()
         );
-        mapped.and(written)
+        match (mapped, written) {
+            (Err(mapped), Err(written)) if broke_pipe(&mapped) => Err(written),
+            (mapped, written) => mapped.and(written),
+        }
     })
 }
 
@@ -401,6 +404,15 @@ impl Part<'_> {
             rng,
         )
     }
+}
+
+// The writer stopping closes the pipe, so the mapping's broken pipe only echoes the writer's error.
+fn broke_pipe(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+    })
 }
 
 fn chunked(mut reads: Pairs) -> impl Iterator<Item = Vec<Result<RecordPair, SequenceIOError>>> {

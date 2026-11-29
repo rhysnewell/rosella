@@ -4,7 +4,6 @@ use crate::refine::gates::{SplitRejection, Trigger};
 pub(crate) enum Proposal {
     TooFewContigs,
     NoTrigger,
-    NoClustering(Trigger),
     Rejected(Trigger, SplitRejection),
     Accepted(Trigger, SplitOutcome),
 }

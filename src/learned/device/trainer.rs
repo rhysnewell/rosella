@@ -210,8 +210,10 @@ pub fn embed(towers: &Towers, input: ndarray::ArrayView2<f32>) -> Result<Option<
     };
     let mark = device.mark();
     let embedded = embed_on(&device, towers, input);
-    device.release(mark)?;
-    embedded.map(Some)
+    let released = device.release(mark);
+    let embedded = embedded?;
+    released?;
+    Ok(Some(embedded))
 }
 
 fn embed_on(

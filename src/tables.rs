@@ -16,7 +16,7 @@ use crate::coverage::coverage_table::CoverageTable;
 use crate::embedding::features::{ContigFeatures, FeatureSettings};
 use crate::kmers::halves::Halves;
 use crate::kmers::kmer_counting::{KmerFrequencyTable, prefixes, table_path};
-use crate::kmers::scan::{Floors, scan};
+use crate::kmers::scan::{Floors, Scanned, scan};
 use crate::kmers::sketch::ContigSketches;
 use crate::learned::Space;
 
@@ -83,41 +83,10 @@ impl Tables {
             table: mut coverage,
             file: coverage_file,
             windows,
-        } = {
-            let _timer = crate::timing::scope("coverage");
-            let source = &sources.reads.coverage;
-            calculate_coverage(
-                &CoverageInputs {
-                    assembly: sources.assembly,
-                    output_directory,
-                    depth: &source.depth_directory.as_ref().map_or_else(
-                        || std::path::Path::new(output_directory).join("depth"),
-                        std::path::PathBuf::from,
-                    ),
-                    threads: sources.threads,
-                    samples: &source.samples,
-                    mapping: &sources.reads.mapping,
-                },
-                source.coverage_file.as_ref(),
-                source.depth_directory.is_some(),
-            )?
-        };
+        } = read_coverage(sources)?;
         let n_contigs = coverage.table.nrows();
 
-        let filtered = {
-            let _timer = crate::timing::scope("length_filter");
-            coverage.filter_by_length(sources.lengths.min_contig)
-        };
-        if let Some(only) = sources.only {
-            coverage.retain_named(|name| only.contains(name));
-        }
-        if coverage.table.nrows() == 0 {
-            bail!(
-                "none of the {n_contigs} contigs in {} reach --min-contig-size {}",
-                sources.assembly,
-                sources.lengths.min_contig
-            );
-        }
+        let filtered = filter_contigs(&mut coverage, sources, n_contigs)?;
 
         let counted = coverage
             .contig_lengths
@@ -125,59 +94,10 @@ impl Tables {
             .zip(&coverage.contig_names)
             .filter(|(length, _)| **length >= sources.lengths.composition)
             .collect::<Vec<_>>();
-        let scanned = {
-            let _timer = crate::timing::scope("kmers");
-            let held = match &sources.common.kmer_frequency_file {
-                Some(path) => {
-                    debug!("k-mer table: {path}");
-                    Some(KmerFrequencyTable::read(path)?)
-                }
-                None => None,
-            };
-            let kmer_size = held
-                .as_ref()
-                .map_or(sources.distance.kmer_size, KmerFrequencyTable::kmer_size);
-            let floors = Floors {
-                composition: held.is_none().then_some(sources.lengths.composition),
-                sketch: sources.lengths.sketch,
-                halves: sources.lengths.halves,
-            };
-            let mut scanned = scan(sources.assembly, kmer_size, floors)?;
-            match held {
-                Some(held) => scanned.composition = held,
-                None if sources.distance.write_kmer_table => scanned
-                    .composition
-                    .write(table_path(output_directory, kmer_size))?,
-                None => {}
-            }
-            scanned
-        };
+        let scanned = scan_kmers(sources)?;
         let mut tnf = scanned.composition;
 
-        // A coverage file need not list contigs in assembly order, so rows are matched by name.
-        let row_of = crate::rows::positions(tnf.contig_names.iter().map(String::as_str));
-        let stray = counted
-            .iter()
-            .find(|(_, name)| !row_of.contains_key(name.as_str()));
-        if stray.is_some() || row_of.len() < tnf.contig_names.len() {
-            bail!(
-                "the composition table was not built from {}. {}",
-                sources.assembly,
-                match stray {
-                    Some((_, name)) => format!("It lacks {name}"),
-                    None => "It holds a contig twice".to_string(),
-                }
-            );
-        }
-        let order = counted
-            .iter()
-            .map(|(_, name)| row_of[name.as_str()])
-            .collect::<Vec<_>>();
-        if order.len() < tnf.contig_names.len()
-            || order.iter().enumerate().any(|(at, row)| at != *row)
-        {
-            tnf.take_rows(&order);
-        }
+        match_rows(&mut tnf, &counted, sources.assembly)?;
         let lengths = counted
             .iter()
             .map(|(length, _)| **length)
@@ -294,6 +214,109 @@ impl Tables {
         .with_links(self.links.as_deref(), settings.link_weight)
         .with_sketches(self.sketches.as_ref())
     }
+}
+
+fn read_coverage(sources: &Sources<'_>) -> Result<Coverage> {
+    let output_directory = &sources.common.output_directory;
+    let _timer = crate::timing::scope("coverage");
+    let source = &sources.reads.coverage;
+    calculate_coverage(
+        &CoverageInputs {
+            assembly: sources.assembly,
+            output_directory,
+            depth: &source.depth_directory.as_ref().map_or_else(
+                || std::path::Path::new(output_directory).join("depth"),
+                std::path::PathBuf::from,
+            ),
+            threads: sources.threads,
+            samples: &source.samples,
+            mapping: &sources.reads.mapping,
+        },
+        source.coverage_file.as_ref(),
+        source.depth_directory.is_some(),
+    )
+}
+
+fn filter_contigs(
+    coverage: &mut CoverageTable,
+    sources: &Sources<'_>,
+    n_contigs: usize,
+) -> Result<usize> {
+    let filtered = {
+        let _timer = crate::timing::scope("length_filter");
+        coverage.filter_by_length(sources.lengths.min_contig)
+    };
+    if let Some(only) = sources.only {
+        coverage.retain_named(|name| only.contains(name));
+    }
+    if coverage.table.nrows() == 0 {
+        bail!(
+            "none of the {n_contigs} contigs in {} reach --min-contig-size {}",
+            sources.assembly,
+            sources.lengths.min_contig
+        );
+    }
+    Ok(filtered)
+}
+
+fn scan_kmers(sources: &Sources<'_>) -> Result<Scanned> {
+    let output_directory = &sources.common.output_directory;
+    let _timer = crate::timing::scope("kmers");
+    let held = match &sources.common.kmer_frequency_file {
+        Some(path) => {
+            debug!("k-mer table: {path}");
+            Some(KmerFrequencyTable::read(path)?)
+        }
+        None => None,
+    };
+    let kmer_size = held
+        .as_ref()
+        .map_or(sources.distance.kmer_size, KmerFrequencyTable::kmer_size);
+    let floors = Floors {
+        composition: held.is_none().then_some(sources.lengths.composition),
+        sketch: sources.lengths.sketch,
+        halves: sources.lengths.halves,
+    };
+    let mut scanned = scan(sources.assembly, kmer_size, floors)?;
+    match held {
+        Some(held) => scanned.composition = held,
+        None if sources.distance.write_kmer_table => scanned
+            .composition
+            .write(table_path(output_directory, kmer_size))?,
+        None => {}
+    }
+    Ok(scanned)
+}
+
+fn match_rows(
+    tnf: &mut KmerFrequencyTable,
+    counted: &[(&usize, &String)],
+    assembly: &str,
+) -> Result<()> {
+    // A coverage file need not list contigs in assembly order, so rows are matched by name.
+    let row_of = crate::rows::positions(tnf.contig_names.iter().map(String::as_str));
+    let stray = counted
+        .iter()
+        .find(|(_, name)| !row_of.contains_key(name.as_str()));
+    if stray.is_some() || row_of.len() < tnf.contig_names.len() {
+        bail!(
+            "the composition table was not built from {}. {}",
+            assembly,
+            match stray {
+                Some((_, name)) => format!("It lacks {name}"),
+                None => "It holds a contig twice".to_string(),
+            }
+        );
+    }
+    let order = counted
+        .iter()
+        .map(|(_, name)| row_of[name.as_str()])
+        .collect::<Vec<_>>();
+    if order.len() < tnf.contig_names.len() || order.iter().enumerate().any(|(at, row)| at != *row)
+    {
+        tnf.take_rows(&order);
+    }
+    Ok(())
 }
 
 // An assembler writes a gap it could not fill as a contig of Ns. With no clean k-mer its zero row

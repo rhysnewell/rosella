@@ -7,6 +7,12 @@ use crate::recover::ladder::{Judge, Offered};
 use crate::refine::bisect::draws_for;
 use crate::refine::ranking::{remaining, sorted};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rivals {
+    Passing,
+    Failing,
+}
+
 // Markers read a clean part of a genome as whole, so a winner's contigs are settled by which
 // bins the other binners keep them in instead.
 pub(crate) struct Ballots {
@@ -80,7 +86,7 @@ impl Ballots {
             })
             .collect::<HashMap<_, _>>();
         let own = &self.voters[at];
-        let members = self.members(judge, taken, &primary, &rivals, own, true);
+        let members = self.members(judge, taken, &primary, &rivals, own, Rivals::Passing);
         if members.is_empty() {
             return None;
         }
@@ -91,7 +97,7 @@ impl Ballots {
             .collect::<BTreeMap<usize, HashSet<usize>>>();
         let voting = voting(judge, taken, &rivals);
         let mut bulk = held.clone();
-        for (voter, rival) in self.members(judge, taken, &primary, &rivals, own, false) {
+        for (voter, rival) in self.members(judge, taken, &primary, &rivals, own, Rivals::Failing) {
             bulk.entry(voter)
                 .or_insert_with(|| rivals[&rival].left.iter().copied().collect());
         }
@@ -194,8 +200,9 @@ impl Ballots {
         primary: &HashSet<usize>,
         rivals: &HashMap<usize, Rival>,
         own: &BTreeSet<usize>,
-        passing: bool,
+        wanted: Rivals,
     ) -> BTreeMap<usize, usize> {
+        let passing = wanted == Rivals::Passing;
         let size = judge.bases(taken.iter().copied());
         let mut best = BTreeMap::<usize, (usize, usize)>::new();
         for (rival, held) in rivals.iter().filter(|(_, held)| held.passes == passing) {

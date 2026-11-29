@@ -52,6 +52,33 @@ pub fn half_depths(coverage: &[&[f64]], lengths: &[usize], seed: u64, side: u64)
         .collect()
 }
 
+fn kept_bins(labels: &[Vec<usize>], long: usize) -> (Vec<Vec<usize>>, Vec<Option<usize>>) {
+    let mut bin_of = vec![None; long];
+    let kept = labels
+        .iter()
+        .map(|members| {
+            members
+                .iter()
+                .copied()
+                .filter(|row| *row < long)
+                .collect::<Vec<_>>()
+        })
+        .filter(|members| members.len() >= 2)
+        .collect::<Vec<_>>();
+    // One bin has no other to stand apart from, so its contigs learn from their own crops as
+    // every contig does when a run is handed no bins.
+    let kept = match kept.len() {
+        0 | 1 => Vec::new(),
+        _ => kept,
+    };
+    for (bin, members) in kept.iter().enumerate() {
+        for row in members {
+            bin_of[*row] = Some(bin);
+        }
+    }
+    (kept, bin_of)
+}
+
 pub struct Corpus {
     pub scales: Scales,
     pub held_rows: usize,
@@ -71,30 +98,7 @@ impl Corpus {
         let long = inputs.composition.nrows();
         let width = inputs.composition.ncols();
         let samples = inputs.coverage.ncols() / 2;
-        let mut bin_of = vec![None; long];
-        let kept = inputs
-            .labels
-            .iter()
-            .map(|members| {
-                members
-                    .iter()
-                    .copied()
-                    .filter(|row| *row < long)
-                    .collect::<Vec<_>>()
-            })
-            .filter(|members| members.len() >= 2)
-            .collect::<Vec<_>>();
-        // One bin has no other to stand apart from, so its contigs learn from their own crops as
-        // every contig does when a run is handed no bins.
-        let kept = match kept.len() {
-            0 | 1 => Vec::new(),
-            _ => kept,
-        };
-        for (bin, members) in kept.iter().enumerate() {
-            for row in members {
-                bin_of[*row] = Some(bin);
-            }
-        }
+        let (kept, bin_of) = kept_bins(inputs.labels, long);
         let held = kept.iter().flatten().copied().collect::<Vec<_>>();
         let others = (0..long)
             .filter(|row| bin_of[*row].is_none())

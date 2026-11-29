@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    fs::File,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, OnceLock, PoisonError},
@@ -97,8 +96,10 @@ fn process_cpu() -> Duration {
 
 fn rusage() -> Option<libc::rusage> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    (unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } == 0)
-        .then(|| unsafe { usage.assume_init() })
+    // SAFETY: getrusage fills the struct it is pointed at.
+    let filled = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } == 0;
+    // SAFETY: a zeroed rusage is valid, and getrusage filled it.
+    filled.then(|| unsafe { usage.assume_init() })
 }
 
 fn user_and_sys() -> (Duration, Duration) {
@@ -119,6 +120,7 @@ fn interval_peak() -> u64 {
         fn proc_reset_footprint_interval(pid: libc::c_int) -> libc::c_int;
     }
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // SAFETY: proc_pid_rusage fills the struct it is pointed at, and a zeroed one is valid.
     unsafe {
         let pid = libc::getpid();
         let read = libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, info.as_mut_ptr().cast());
@@ -170,6 +172,7 @@ fn resident() -> u64 {
         .nth(1)
         .and_then(|pages| pages.parse::<u64>().ok())
         .unwrap_or(0);
+    // SAFETY: sysconf only reads a system setting.
     pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64
 }
 
@@ -299,7 +302,48 @@ pub fn scope(name: &'static str) -> Scope {
     }
 }
 
+type Row = (&'static str, Option<u32>, Duration, Duration, u64);
+
 pub fn report(path: impl AsRef<Path>) -> Result<()> {
+    let (rows, share_of) = rows();
+    crate::report_sink::write_atomically(path.as_ref(), |file| {
+        let mut out = BufWriter::new(file);
+        writeln!(
+            out,
+            "stage\tcalls\tseconds\tpercent\tcpu_seconds\tpeak_rss_mb"
+        )?;
+        for (name, calls, elapsed, cpu, peak) in &rows {
+            let percent = if share_of.is_zero() {
+                0.0
+            } else {
+                elapsed.as_secs_f64() / share_of.as_secs_f64() * 100.0
+            };
+            writeln!(
+                out,
+                "{}\t{}\t{:.3}\t{:.1}\t{:.3}\t{:.1}",
+                name,
+                calls.map_or_else(String::new, |calls| calls.to_string()),
+                elapsed.as_secs_f64(),
+                percent,
+                cpu.as_secs_f64(),
+                megabytes(*peak)
+            )?;
+            debug!(
+                "{} {:.3}s {:.1}% {:.3}s cpu {:.1} MB peak{}",
+                name,
+                elapsed.as_secs_f64(),
+                percent,
+                cpu.as_secs_f64(),
+                megabytes(*peak),
+                calls.map_or_else(String::new, |calls| format!(" over {calls} calls"))
+            );
+        }
+        out.flush()?;
+        Ok(())
+    })
+}
+
+fn rows() -> (Vec<Row>, Duration) {
     let total = START.get().map(Instant::elapsed).unwrap_or_default();
     let mut ledger = ledger();
     ledger.settle();
@@ -314,7 +358,6 @@ pub fn report(path: impl AsRef<Path>) -> Result<()> {
         .values()
         .map(|stage| stage.cpu)
         .sum::<Duration>();
-
     let mut rows = ledger
         .stages
         .iter()
@@ -329,39 +372,5 @@ pub fn report(path: impl AsRef<Path>) -> Result<()> {
         ledger.idle_peak,
     ));
     rows.push(("total", None, total, total_cpu, ledger.run_peak));
-    let share_of = measured.max(total);
-
-    let mut out = BufWriter::new(File::create(path)?);
-    writeln!(
-        out,
-        "stage\tcalls\tseconds\tpercent\tcpu_seconds\tpeak_rss_mb"
-    )?;
-    for (name, calls, elapsed, cpu, peak) in &rows {
-        let percent = if share_of.is_zero() {
-            0.0
-        } else {
-            elapsed.as_secs_f64() / share_of.as_secs_f64() * 100.0
-        };
-        writeln!(
-            out,
-            "{}\t{}\t{:.3}\t{:.1}\t{:.3}\t{:.1}",
-            name,
-            calls.map_or_else(String::new, |calls| calls.to_string()),
-            elapsed.as_secs_f64(),
-            percent,
-            cpu.as_secs_f64(),
-            megabytes(*peak)
-        )?;
-        debug!(
-            "{} {:.3}s {:.1}% {:.3}s cpu {:.1} MB peak{}",
-            name,
-            elapsed.as_secs_f64(),
-            percent,
-            cpu.as_secs_f64(),
-            megabytes(*peak),
-            calls.map_or_else(String::new, |calls| format!(" over {calls} calls"))
-        );
-    }
-    out.flush()?;
-    Ok(())
+    (rows, measured.max(total))
 }

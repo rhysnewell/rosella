@@ -4,6 +4,18 @@ use super::multicopy::flagged;
 use super::{ContigMarkers, Place, Tally};
 use crate::quality::Quality;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Count {
+    Judged,
+    Every,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Genes {
+    Whole,
+    Any,
+}
+
 pub const COPY_BINS: usize = 6;
 
 pub const GTDB: &str = "gtdb";
@@ -116,7 +128,7 @@ impl ContigMarkers {
         contigs: &[usize],
         counts: &[Tally],
         at: usize,
-        judged: bool,
+        read: Count,
     ) -> Vec<u32> {
         let panel = &self.set.checkm;
         let mut copies = vec![0u32; panel.len().max(counts.len())];
@@ -126,7 +138,7 @@ impl ContigMarkers {
             }
             return copies;
         }
-        if judged {
+        if read == Count::Judged {
             self.each_counted(contigs, at, |_, model| copies[usize::from(model)] += 1);
             return copies;
         }
@@ -147,12 +159,12 @@ impl ContigMarkers {
         contigs: &[usize],
         counts: &[Tally],
         set: usize,
-        judged: bool,
+        read: Count,
     ) -> Option<Reading> {
         let panel = &self.set.checkm;
         let at = panel.lineage(self.set.sets.name(set))?;
-        let mut copies = self.lineage_copies(contigs, counts, at, judged);
-        if judged && !panel.reads_gtdb(at) {
+        let mut copies = self.lineage_copies(contigs, counts, at, read);
+        if read == Count::Judged && !panel.reads_gtdb(at) {
             for (model, held) in copies.iter_mut().enumerate() {
                 if flagged(&self.checkm_multicopy, model as u16) {
                     *held = (*held).min(1);
@@ -192,7 +204,7 @@ impl ContigMarkers {
             .map(|set| SetReading {
                 set,
                 gtdb: self.gtdb_on(&counts, set),
-                checkm: self.checkm_read(contigs, &counts, set, false),
+                checkm: self.checkm_read(contigs, &counts, set, Count::Every),
             })
             .collect();
         Some((chosen, sets))
@@ -202,7 +214,7 @@ impl ContigMarkers {
         let (chosen, counts) = self.chosen(contigs)?;
         let panel = &self.set.checkm;
         let at = panel.lineage(self.set.sets.name(chosen))?;
-        let copies = self.lineage_copies(contigs, &counts, at, false);
+        let copies = self.lineage_copies(contigs, &counts, at, Count::Every);
         Some(Doubled {
             at,
             reads_gtdb: panel.reads_gtdb(at),
@@ -226,7 +238,7 @@ impl ContigMarkers {
         };
         for (marker, tally) in counts.iter().enumerate() {
             if self.set.sets.holds(chosen, marker) && gtdb_copies(tally) > 1 {
-                rows.extend(self.carrying(panel, contigs, marker as u16, true));
+                rows.extend(self.carrying(panel, contigs, marker as u16, Genes::Whole));
             }
         }
         let Some(doubled) = self.doubled(contigs) else {
@@ -234,7 +246,7 @@ impl ContigMarkers {
         };
         for model in doubled.models {
             if doubled.reads_gtdb {
-                rows.extend(self.carrying(CHECKM, contigs, model, false));
+                rows.extend(self.carrying(CHECKM, contigs, model, Genes::Any));
                 continue;
             }
             let mut held = BTreeMap::<usize, u32>::new();
@@ -265,12 +277,12 @@ impl ContigMarkers {
         panel: &'static str,
         contigs: &'a [usize],
         marker: u16,
-        whole_only: bool,
+        genes: Genes,
     ) -> impl Iterator<Item = Duplicate> + 'a {
         contigs.iter().filter_map(move |contig| {
             let genes = self.per_contig[*contig]
                 .iter()
-                .filter(|hit| hit.marker == marker && !(whole_only && hit.partial))
+                .filter(|hit| hit.marker == marker && !(genes == Genes::Whole && hit.partial))
                 .map(|hit| hit.place)
                 .collect::<Vec<_>>();
             (!genes.is_empty()).then(|| Duplicate {

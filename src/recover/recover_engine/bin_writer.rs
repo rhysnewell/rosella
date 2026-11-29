@@ -10,7 +10,7 @@ use ndarray::s;
 use crate::bin_files::BinFiles;
 use crate::embedding::knn::KnnGraph;
 use crate::kmers::kmer_counting::holds_clean_kmer;
-use crate::markers::replicon::LEAST_BASES;
+use crate::markers::replicon::{Departures, LEAST_BASES};
 use crate::quality::Scorer;
 use crate::quality::bases::Bases;
 use crate::recover::circular;
@@ -21,6 +21,7 @@ use crate::refine::adrift::adrift;
 use crate::refine::strays::chains;
 
 const REPLICON_PREFIX: &str = "replicon_";
+type Strays = Vec<(usize, Option<usize>, usize)>;
 pub(super) const EUKARYOTE_PREFIX: &str = "eukaryote_";
 
 #[derive(Default)]
@@ -34,7 +35,7 @@ pub(super) struct Published {
     pub(super) replicons: Vec<usize>,
     pub(super) groups: Vec<usize>,
     pub(super) origins: Vec<Option<usize>>,
-    pub(super) strays: Vec<(usize, Option<usize>, usize)>,
+    pub(super) strays: Strays,
     eukaryotes: HashSet<usize>,
     leftover: Vec<usize>,
 }
@@ -45,6 +46,23 @@ fn grouped(replicons: &[usize], groups: &[usize]) -> Vec<Vec<usize>> {
         held[*group].push(*contig);
     }
     held
+}
+
+fn take_departures(
+    bins: &mut BTreeMap<usize, Vec<usize>>,
+    departures: &Departures,
+) -> Vec<Option<usize>> {
+    let mut origins = vec![None; departures.replicons.len()];
+    for (bin, contigs) in bins.iter_mut() {
+        contigs.retain(|contig| match departures.replicons.binary_search(contig) {
+            Ok(at) => {
+                origins[at] = Some(*bin);
+                false
+            }
+            Err(_) => departures.passengers.binary_search(contig).is_err(),
+        });
+    }
+    origins
 }
 
 impl Published {
@@ -68,8 +86,53 @@ impl RecoverEngine {
         floor: usize,
         knn: &KnnGraph,
     ) -> Result<Published> {
-        let names = &self.tables.coverage.contig_names;
         let whole = self.left_whole(&bins);
+        let departures = self.departing(&bins, knn)?;
+        let origins = take_departures(&mut bins, &departures);
+        let replicons = departures.replicons;
+        let groups = self.replicon_groups(&replicons);
+        let mut leftover = outliers.into_iter().collect::<Vec<_>>();
+        self.floor_bins(&mut bins, &whole, &mut leftover);
+        let eukaryotes = self.eukaryotic_bins(&bins);
+        if !eukaryotes.is_empty() {
+            debug!("Eukaryotic bins: {}", eukaryotes.len());
+        }
+        let moved = self.fold(
+            &mut bins,
+            &grouped(&replicons, &groups),
+            &eukaryotes,
+            &whole,
+            knn,
+        );
+        for bin in self.incoherent(&bins, &whole, knn)? {
+            leftover.extend(
+                bins.remove(&bin)
+                    .expect("incoherent reads its bins from this map"),
+            );
+        }
+        leftover.extend(departures.passengers);
+        let (strays, leftover) = self.home_strays(&mut bins, leftover, floor);
+        let origins = origins
+            .into_iter()
+            .map(|bin| {
+                let bin = bin?;
+                let bin = moved.get(&bin).copied().unwrap_or(bin);
+                bins.contains_key(&bin).then_some(bin)
+            })
+            .collect();
+        Ok(Published {
+            bins,
+            replicons,
+            groups,
+            origins,
+            strays,
+            eukaryotes,
+            leftover,
+        })
+    }
+
+    fn departing(&self, bins: &BTreeMap<usize, Vec<usize>>, knn: &KnnGraph) -> Result<Departures> {
+        let names = &self.tables.coverage.contig_names;
         let lengths = self.lengths();
         let candidates = bins
             .values()
@@ -96,59 +159,45 @@ impl RecoverEngine {
             .filter(|(_, members)| self.quality.score(members).clears(bars))
             .map(|(bin, _)| *bin)
             .collect::<HashSet<_>>();
-        departures.passengers.extend(adrift(
-            &bins,
-            &finished,
-            &self.tables.coverage.contig_lengths,
-            knn,
-        ));
+        departures
+            .passengers
+            .extend(adrift(bins, &finished, lengths, knn));
         departures.passengers.sort_unstable();
         departures.passengers.dedup();
-        let mut leftover = outliers.into_iter().collect::<Vec<_>>();
-        let mut origins = vec![None; departures.replicons.len()];
-        for (bin, contigs) in bins.iter_mut() {
-            contigs.retain(|contig| match departures.replicons.binary_search(contig) {
-                Ok(at) => {
-                    origins[at] = Some(*bin);
-                    false
-                }
-                Err(_) => departures.passengers.binary_search(contig).is_err(),
-            });
-        }
-        let replicons = departures.replicons;
-        let groups = self.replicon_groups(&replicons);
+        Ok(departures)
+    }
+
+    // A replicon can empty a bin the input left whole, and an empty group has no depth to fold by.
+    fn floor_bins(
+        &self,
+        bins: &mut BTreeMap<usize, Vec<usize>>,
+        whole: &HashSet<usize>,
+        leftover: &mut Vec<usize>,
+    ) {
         bins.retain(|bin, contigs| {
             let bp = crate::rows::bases(self.lengths(), contigs);
-            let kept = bp >= self.settings.lengths.min_bin || whole.contains(bin);
+            let kept =
+                !contigs.is_empty() && (bp >= self.settings.lengths.min_bin || whole.contains(bin));
             if !kept {
                 leftover.extend(contigs.iter().copied());
             }
             kept
         });
-        let eukaryotes = self.eukaryotic_bins(&bins);
-        if !eukaryotes.is_empty() {
-            debug!("Eukaryotic bins: {}", eukaryotes.len());
-        }
-        let moved = self.fold(
-            &mut bins,
-            &grouped(&replicons, &groups),
-            &eukaryotes,
-            &whole,
-            knn,
-        );
-        for bin in self.incoherent(&bins, &whole, knn)? {
-            leftover.extend(
-                bins.remove(&bin)
-                    .expect("incoherent reads its bins from this map"),
-            );
-        }
-        leftover.extend(departures.passengers);
-        // A contig under the attach floor is written unbinned, so a bridge must not place it.
+    }
+
+    // A contig under the attach floor is written unbinned, so a bridge must not place it.
+    fn home_strays(
+        &self,
+        bins: &mut BTreeMap<usize, Vec<usize>>,
+        leftover: Vec<usize>,
+        floor: usize,
+    ) -> (Strays, Vec<usize>) {
+        let lengths = self.lengths();
         let (mut leftover, short): (Vec<_>, Vec<_>) = leftover
             .into_iter()
             .partition(|contig| lengths[*contig] >= floor);
         let strays = crate::refine::strays::gather(
-            &mut bins,
+            bins,
             &mut leftover,
             &self.tables.bridges,
             lengths,
@@ -157,23 +206,7 @@ impl RecoverEngine {
         );
         leftover.extend(short);
         debug!("Bridge strays moved home: {} contigs", strays.len());
-        let origins = origins
-            .into_iter()
-            .map(|bin| {
-                let bin = bin?;
-                let bin = moved.get(&bin).copied().unwrap_or(bin);
-                bins.contains_key(&bin).then_some(bin)
-            })
-            .collect();
-        Ok(Published {
-            bins,
-            replicons,
-            groups,
-            origins,
-            strays,
-            eukaryotes,
-            leftover,
-        })
+        (strays, leftover)
     }
 
     // The input binner already chose which bins to keep, so refine floors only the pieces it cut
@@ -319,14 +352,8 @@ impl RecoverEngine {
             ))
         });
         let universe = self.given.as_ref().map(|given| &given.universe);
-
-        let kmer_size = self.tables.tnf.kmer_size();
-        let mut singles = 0;
-        let mut circles = 0;
-        let mut unrecognised = 0;
-        let mut written = 0;
+        let mut counts = Counts::default();
         let progress = crate::progress::spinning(crate::progress::Stage::WritingBins);
-
         crate::kmers::pipelined(
             &self.tables.assembly,
             |record| Ok((record.id().to_vec(), record.seq().into_owned())),
@@ -337,25 +364,7 @@ impl RecoverEngine {
                         continue;
                     }
                     let found = placed.get(name);
-                    let long = sequence.len() >= floor;
-                    let target = match found {
-                        Some((_, Some(target))) if long => *target,
-                        _ => {
-                            unrecognised += usize::from(
-                                long && found.is_none() && holds_clean_kmer(&sequence, kmer_size),
-                            );
-                            // A read-length contig closes on itself by chance, so only one
-                            // that took part in binning is taken at the assembler's word.
-                            match long && self.circular(name, &id, &sequence) {
-                                true => {
-                                    circles += 1;
-                                    Target::Circular(circles)
-                                }
-                                false => self.leftover(sequence.len(), floor, &mut singles),
-                            }
-                        }
-                    };
-
+                    let target = self.target(found, name, &id, &sequence, floor, &mut counts);
                     if let Some((contig, placement)) = found {
                         if placement.is_some() {
                             held.bases.insert(*contig, Bases::count(&sequence));
@@ -365,9 +374,9 @@ impl RecoverEngine {
                         }
                     }
                     files.write(&target, &id, &sequence)?;
-                    written += 1;
-                    if written % PROGRESS_EVERY == 0 {
-                        progress.set_message(format!("{written} contigs"));
+                    counts.written += 1;
+                    if counts.written % PROGRESS_EVERY == 0 {
+                        progress.set_message(format!("{} contigs", counts.written));
                     }
                 }
                 Ok(())
@@ -375,21 +384,56 @@ impl RecoverEngine {
         )?;
         crate::progress::done(&progress);
         let n_bins = files.finish()?;
+        self.report_written(n_bins, &counts, universe);
+        Ok(held)
+    }
 
-        if unrecognised > 0 {
-            warn!("Contigs not in the coverage table: {unrecognised} (unbinned)");
+    fn target(
+        &self,
+        found: Option<&(usize, Option<Target>)>,
+        name: &str,
+        header: &[u8],
+        sequence: &[u8],
+        floor: usize,
+        counts: &mut Counts,
+    ) -> Target {
+        let long = sequence.len() >= floor;
+        if let Some((_, Some(target))) = found
+            && long
+        {
+            return *target;
         }
-        if let Some(missing) = universe.map(|universe| universe.len().saturating_sub(written))
+        let kmer_size = self.tables.tnf.kmer_size();
+        counts.unrecognised +=
+            usize::from(long && found.is_none() && holds_clean_kmer(sequence, kmer_size));
+        // A read-length contig closes on itself by chance, so only one that took part in binning
+        // is taken at the assembler's word.
+        match long && self.circular(name, header, sequence) {
+            true => {
+                counts.circles += 1;
+                Target::Circular(counts.circles)
+            }
+            false => self.leftover(sequence.len(), floor, &mut counts.singles),
+        }
+    }
+
+    fn report_written(&self, n_bins: usize, counts: &Counts, universe: Option<&HashSet<String>>) {
+        if counts.unrecognised > 0 {
+            warn!(
+                "Contigs not in the coverage table: {} (unbinned)",
+                counts.unrecognised
+            );
+        }
+        if let Some(missing) =
+            universe.map(|universe| universe.len().saturating_sub(counts.written))
             && missing > 0
         {
             warn!("Bin contigs not in the assembly: {missing}");
         }
         info!(
-            "Bins: {n_bins} in {} ({written} contigs)",
-            self.output_directory
+            "Bins: {n_bins} in {} ({} contigs)",
+            self.output_directory, counts.written
         );
-
-        Ok(held)
     }
 
     fn circular(&self, name: &str, header: &[u8], sequence: &[u8]) -> bool {
@@ -409,6 +453,14 @@ impl RecoverEngine {
 }
 
 const PROGRESS_EVERY: usize = 4096;
+
+#[derive(Default)]
+struct Counts {
+    singles: usize,
+    circles: usize,
+    unrecognised: usize,
+    written: usize,
+}
 
 #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq)]
 pub(super) enum Target {

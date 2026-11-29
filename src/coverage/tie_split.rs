@@ -43,7 +43,7 @@ impl Ties {
             return Ok(());
         }
         if !std::mem::take(&mut mate.primary) {
-            bail!("a read's alignments are not next to each other. Keep the mapper's order");
+            bail!("its alignments are not next to each other. Keep the mapper's order");
         }
         let top = mate.hits.iter().map(|(score, _)| *score).max();
         let from = self.tied.len();
@@ -137,7 +137,8 @@ pub(super) fn tally<'a, R: Read>(
     while reader.read_record(&mut record)? != 0 {
         let held: &[u8] = record.name().map_or(b"", |name| name.as_ref());
         if held != name.as_slice() {
-            ties.settle(&mut mates, &mut stats)?;
+            ties.settle(&mut mates, &mut stats)
+                .with_context(|| format!("read {}", String::from_utf8_lossy(&name)))?;
             name.clear();
             name.extend_from_slice(held);
         }
@@ -150,7 +151,8 @@ pub(super) fn tally<'a, R: Read>(
         mate.primary |= !flags.is_secondary();
         mate.hits.push((score, hit));
     }
-    ties.settle(&mut mates, &mut stats)?;
+    ties.settle(&mut mates, &mut stats)
+        .with_context(|| format!("read {}", String::from_utf8_lossy(&name)))?;
     let depth = fit(&ties, &contigs.lengths);
     Ok((lay(ties, &depth, contigs), stats))
 }
@@ -227,7 +229,13 @@ fn hit_of(record: &bam::Record) -> Result<Option<(i64, Hit)>> {
         .get(&Tag::ALIGNMENT_SCORE)
         .transpose()?
         .and_then(|value| value.as_int())
-        .context("an alignment carries no AS score to rank a read's hits by")?;
+        .with_context(|| {
+            let name = record.name().map_or(&b""[..], |name| name.as_ref());
+            format!(
+                "read {} carries no AS score to rank its hits by",
+                String::from_utf8_lossy(name)
+            )
+        })?;
     Ok(Some((
         score,
         Hit {

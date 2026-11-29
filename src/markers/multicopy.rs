@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 use log::debug;
 
 use super::ContigMarkers;
+use super::readings::Count;
 use crate::quality::{FAMILY_ERROR, Scorer, upper_tail};
 
 pub(super) const BINNED_COMPLETENESS: f64 = 50.0;
@@ -65,7 +66,7 @@ impl ContigMarkers {
             else {
                 continue;
             };
-            let copies = self.lineage_copies(contigs, &counts, at, true);
+            let copies = self.lineage_copies(contigs, &counts, at, Count::Judged);
             for model in panel.models(at) {
                 let held = copies[*model as usize];
                 if held > 0 {

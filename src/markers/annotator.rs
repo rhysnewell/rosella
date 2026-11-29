@@ -9,7 +9,7 @@ use needletail::parser::{LineEnding, write_fasta};
 
 use super::checkm::Counted;
 use super::panels::Panel;
-use super::{ContigMarkers, MarkerAnnotation, cache};
+use super::{ContigMarkers, MarkerAnnotation, Proteins, cache};
 
 #[derive(Clone)]
 pub struct Annotator {
@@ -37,11 +37,11 @@ impl Annotator {
     }
 
     pub fn annotate(&self, band: Range<usize>) -> Result<MarkerAnnotation> {
-        MarkerAnnotation::build(self, band, false)
+        MarkerAnnotation::build(self, band, Proteins::Dropped)
     }
 
     pub fn annotate_named(&self, names: &[String], file: &str) -> Result<MarkerAnnotation> {
-        self.named(names, file, false)
+        self.named(names, file, Proteins::Dropped)
     }
 
     pub(super) fn checkm_proteins(
@@ -51,14 +51,14 @@ impl Annotator {
     ) -> Result<Vec<(String, Counted, String)>> {
         let MarkerAnnotation {
             rows, sequences, ..
-        } = self.named(names, file, true)?;
+        } = self.named(names, file, Proteins::Kept)?;
         Ok(sequences
             .into_iter()
             .map(|(copy, protein)| (rows.names[copy.contig].clone(), copy, protein))
             .collect())
     }
 
-    fn named(&self, names: &[String], file: &str, sequences: bool) -> Result<MarkerAnnotation> {
+    fn named(&self, names: &[String], file: &str, proteins: Proteins) -> Result<MarkerAnnotation> {
         let directory = tempfile::tempdir()?;
         let subset = directory.path().join(file);
         write_contigs(&self.assembly, names, &subset)?;
@@ -68,7 +68,7 @@ impl Annotator {
             proteins: None,
             ..self.clone()
         };
-        MarkerAnnotation::build(&annotator, 0..usize::MAX, sequences)
+        MarkerAnnotation::build(&annotator, 0..usize::MAX, proteins)
     }
 }
 

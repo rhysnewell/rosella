@@ -28,7 +28,7 @@ mod table;
 pub mod viruses;
 mod walk;
 
-pub use annotation::MarkerAnnotation;
+pub use annotation::{MarkerAnnotation, Proteins};
 pub use annotator::Annotator;
 pub use fair::Fair;
 pub use hit::{Hit, Place};

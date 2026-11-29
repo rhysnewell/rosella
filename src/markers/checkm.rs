@@ -51,6 +51,7 @@ pub struct Counted {
     pub partial: bool,
 }
 
+#[derive(Clone)]
 struct Lineage {
     name: String,
     gtdb: bool,
@@ -58,12 +59,13 @@ struct Lineage {
     models: Vec<u16>,
 }
 
+#[derive(Clone)]
 struct Clan {
     clan: Option<String>,
     nested: Vec<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Panel {
     names: Names,
     bars: Vec<(f64, f64)>,
@@ -79,14 +81,18 @@ impl Panel {
         Self::parse(SETS, MODELS, CLANS, gtdb)
     }
 
-    // A CheckM model that is already in the search under another name is not searched twice.
-    // `models` maps each one to the name its hits come back under, with its own cutoffs.
     pub fn parse(
         sets: &str,
         models: &str,
         clans: &str,
         gtdb: impl Fn(&str) -> Option<u16>,
     ) -> Self {
+        Self::of_models(models, clans).with_sets(sets, gtdb)
+    }
+
+    // A CheckM model that is already in the search under another name is not searched twice.
+    // `models` maps each one to the name its hits come back under, with its own cutoffs.
+    pub fn of_models(models: &str, clans: &str) -> Self {
         let mut panel = Self::default();
         for line in models.lines().skip(1) {
             let fields = line.split('\t').collect::<Vec<_>>();
@@ -105,6 +111,29 @@ impl Panel {
                 .or_default()
                 .push(id);
         }
+        for line in clans.lines().skip(1) {
+            let mut fields = line.split('\t');
+            let (Some(pfam), clan, nested) = (fields.next(), fields.next(), fields.next()) else {
+                continue;
+            };
+            panel.clans.insert(
+                pfam.to_string(),
+                Clan {
+                    clan: clan.filter(|clan| !clan.is_empty()).map(str::to_string),
+                    nested: nested
+                        .unwrap_or_default()
+                        .split(',')
+                        .filter(|entry| !entry.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                },
+            );
+        }
+        panel
+    }
+
+    pub fn with_sets(self, sets: &str, gtdb: impl Fn(&str) -> Option<u16>) -> Self {
+        let mut panel = self;
         for line in sets.lines().skip(1) {
             let fields = line.split('\t').collect::<Vec<_>>();
             let [set, source, model, group] = fields[..] else {
@@ -141,25 +170,17 @@ impl Panel {
             lineage.models.sort_unstable();
             lineage.models.dedup();
         }
-        for line in clans.lines().skip(1) {
-            let mut fields = line.split('\t');
-            let (Some(pfam), clan, nested) = (fields.next(), fields.next(), fields.next()) else {
-                continue;
-            };
-            panel.clans.insert(
-                pfam.to_string(),
-                Clan {
-                    clan: clan.filter(|clan| !clan.is_empty()).map(str::to_string),
-                    nested: nested
-                        .unwrap_or_default()
-                        .split(',')
-                        .filter(|entry| !entry.is_empty())
-                        .map(str::to_string)
-                        .collect(),
-                },
-            );
-        }
         panel
+    }
+
+    pub fn model_names(&self) -> impl Iterator<Item = &str> {
+        (0..self.names.len()).map(|id| self.names.name(id as u16))
+    }
+
+    pub fn clans(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.clans
+            .iter()
+            .filter_map(|(pfam, held)| Some((pfam.as_str(), held.clan.as_deref()?)))
     }
 
     fn intern(&mut self, model: &str) -> u16 {
@@ -268,38 +289,13 @@ impl Panel {
         table: &str,
         contig_and_cut: impl Fn(usize) -> Option<(usize, bool)>,
     ) -> Vec<Counted> {
-        let mut best = HashMap::<(u16, usize), Domain>::new();
-        for domain in parse(table, self) {
-            let held = best.entry((domain.model, domain.protein)).or_insert(domain);
-            if held.score < domain.score {
-                *held = domain;
-            }
-        }
+        let best = self.best_domains(table);
         let mut counted: Vec<Counted> = Vec::new();
         for (at, lineage) in self.lineages.iter().enumerate() {
             if lineage.gtdb {
                 continue;
             }
-            let mut members = vec![false; self.names.len()];
-            for model in lineage.groups.iter().flatten() {
-                members[*model as usize] = true;
-            }
-            let mut on_protein = HashMap::<usize, Vec<Domain>>::new();
-            for domain in best
-                .values()
-                .filter(|domain| members[domain.model as usize])
-            {
-                on_protein.entry(domain.protein).or_default().push(*domain);
-            }
-            let mut proteins = HashMap::<u16, Vec<(usize, f64)>>::new();
-            for (protein, mut held) in on_protein {
-                for kept in self.unclashed(&mut held) {
-                    proteins
-                        .entry(kept.model)
-                        .or_default()
-                        .push((protein, kept.score));
-                }
-            }
+            let proteins = self.lineage_proteins(lineage, &best);
             for (model, mut held) in proteins {
                 held.sort_unstable_by_key(|(protein, _)| *protein);
                 let mut previous: Option<(usize, usize)> = None;
@@ -330,6 +326,45 @@ impl Panel {
             }
         }
         counted
+    }
+
+    fn best_domains(&self, table: &str) -> HashMap<(u16, usize), Domain> {
+        let mut best = HashMap::<(u16, usize), Domain>::new();
+        for domain in parse(table, self) {
+            let held = best.entry((domain.model, domain.protein)).or_insert(domain);
+            if held.score < domain.score {
+                *held = domain;
+            }
+        }
+        best
+    }
+
+    fn lineage_proteins(
+        &self,
+        lineage: &Lineage,
+        best: &HashMap<(u16, usize), Domain>,
+    ) -> HashMap<u16, Vec<(usize, f64)>> {
+        let mut members = vec![false; self.names.len()];
+        for model in lineage.groups.iter().flatten() {
+            members[*model as usize] = true;
+        }
+        let mut on_protein = HashMap::<usize, Vec<Domain>>::new();
+        for domain in best
+            .values()
+            .filter(|domain| members[domain.model as usize])
+        {
+            on_protein.entry(domain.protein).or_default().push(*domain);
+        }
+        let mut proteins = HashMap::<u16, Vec<(usize, f64)>>::new();
+        for (protein, mut held) in on_protein {
+            for kept in self.unclashed(&mut held) {
+                proteins
+                    .entry(kept.model)
+                    .or_default()
+                    .push((protein, kept.score));
+            }
+        }
+        proteins
     }
 
     fn unclashed(&self, held: &mut [Domain]) -> Vec<Domain> {

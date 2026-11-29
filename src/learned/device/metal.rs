@@ -19,7 +19,7 @@ use objc2_metal_performance_shaders::{
     MPSDataType, MPSMatrix, MPSMatrixDescriptor, MPSMatrixMultiplication,
 };
 
-use crate::learned::device::{Launch, Ptr, Table, spread};
+use crate::learned::device::{Launch, Plain, Ptr, Table, spread};
 
 const SOURCE: &str = concat!(
     include_str!("kernels.metal"),
@@ -44,6 +44,7 @@ trait Bind {
 impl Bind for Ptr {
     fn bind(&self, device: &Device, encoder: &Encoder, index: usize) {
         let (buffer, offset) = device.resolve(*self);
+        // SAFETY: the buffer is one the device holds, and the kernel reads it from this offset.
         unsafe { encoder.setBuffer_offset_atIndex(Some(&buffer), offset, index) };
     }
 }
@@ -53,6 +54,7 @@ macro_rules! scalar {
         impl Bind for $kind {
             fn bind(&self, _: &Device, encoder: &Encoder, index: usize) {
                 let bytes = NonNull::from(self).cast::<c_void>();
+                // SAFETY: the bytes are this value's own, and Metal copies them before returning.
                 unsafe { encoder.setBytes_length_atIndex(bytes, size_of::<$kind>(), index) };
             }
         }
@@ -169,13 +171,19 @@ impl Device {
         (self.buffers.borrow()[index].clone(), offset)
     }
 
-    fn host(&self, at: Ptr, bytes: usize) -> Result<*mut u8> {
+    fn fits(&self, at: Ptr, bytes: usize) -> Result<(Buffer, usize)> {
         let (buffer, offset) = self.resolve(at);
         ensure!(
             offset + bytes <= buffer.length(),
-            "a copy of {bytes} bytes overruns a Metal buffer of {}",
+            "{bytes} bytes overrun a Metal buffer of {}",
             buffer.length()
         );
+        Ok((buffer, offset))
+    }
+
+    fn host(&self, at: Ptr, bytes: usize) -> Result<*mut u8> {
+        let (buffer, offset) = self.fits(at, bytes)?;
+        // SAFETY: fits holds the offset inside the buffer's shared memory.
         Ok(unsafe { buffer.contents().cast::<u8>().as_ptr().add(offset) })
     }
 
@@ -184,6 +192,7 @@ impl Device {
             .device
             .newBufferWithLength_options(bytes.max(16), MTLResourceOptions::StorageModeShared)
             .ok_or_else(|| anyhow!("Metal could not hold {bytes} bytes"))?;
+        // SAFETY: the buffer was made at least this many bytes long.
         unsafe { std::ptr::write_bytes(buffer.contents().cast::<u8>().as_ptr(), 0, bytes) };
         let mut buffers = self.buffers.borrow_mut();
         buffers.push(buffer);
@@ -202,18 +211,23 @@ impl Device {
     }
 
     // Memory is shared, so a copy is a plain one once the device has finished what it was given.
-    pub(crate) fn upload<T: Copy>(&self, at: Ptr, values: &[T]) -> Result<()> {
+    // Offsets are only four byte aligned, so a copy moves bytes rather than values.
+    pub(crate) fn upload<T: Plain>(&self, at: Ptr, values: &[T]) -> Result<()> {
         self.flush()?;
-        let to = self.host(at, size_of_val(values))?.cast::<T>();
-        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), to, values.len()) };
+        let bytes = size_of_val(values);
+        let to = self.host(at, bytes)?;
+        // SAFETY: host holds the bytes inside the buffer, and the device has finished with it.
+        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr().cast::<u8>(), to, bytes) };
         Ok(())
     }
 
-    pub(crate) fn download<T: Copy + Default>(&self, at: Ptr, len: usize) -> Result<Vec<T>> {
+    pub(crate) fn download<T: Plain>(&self, at: Ptr, len: usize) -> Result<Vec<T>> {
         self.flush()?;
-        let from = self.host(at, len * size_of::<T>())?.cast::<T>();
+        let bytes = len * size_of::<T>();
+        let from = self.host(at, bytes)?;
         let mut values = vec![T::default(); len];
-        unsafe { std::ptr::copy_nonoverlapping(from, values.as_mut_ptr(), len) };
+        // SAFETY: host holds the bytes inside the buffer, and Plain takes any bytes they hold.
+        unsafe { std::ptr::copy_nonoverlapping(from, values.as_mut_ptr().cast::<u8>(), bytes) };
         Ok(values)
     }
 
@@ -265,7 +279,10 @@ impl Device {
         commands.commit();
         commands.waitUntilCompleted();
         if commands.status() != MTLCommandBufferStatus::Completed {
-            bail!("the GPU failed a training step");
+            let error = commands
+                .error()
+                .map_or_else(|| "no error given".to_string(), |error| error.to_string());
+            bail!("a Metal command buffer failed: {error}");
         }
         Ok(())
     }
@@ -290,6 +307,7 @@ impl Device {
 
     fn matrix(&self, table: Table) -> Retained<MPSMatrix> {
         let (buffer, offset) = self.resolve(table.at);
+        // SAFETY: a descriptor is plain sizes, and product has checked them against the buffer.
         let descriptor = unsafe {
             MPSMatrixDescriptor::matrixDescriptorWithRows_columns_rowBytes_dataType(
                 table.rows,
@@ -298,6 +316,7 @@ impl Device {
                 MPSDataType::Float32,
             )
         };
+        // SAFETY: the buffer is one the device holds, and the descriptor fits it from the offset.
         unsafe {
             MPSMatrix::initWithBuffer_offset_descriptor(
                 MPSMatrix::alloc(),
@@ -308,6 +327,42 @@ impl Device {
         }
     }
 
+    fn skinny_product(
+        &self,
+        alpha: f32,
+        (a, a_turned): (Table, bool),
+        (b, b_turned): (Table, bool),
+        beta: f32,
+        c: Table,
+        inner: usize,
+    ) -> Result<()> {
+        let strides = |table: Table, turned: bool| match turned {
+            true => (1, table.stride as i32),
+            false => (table.stride as i32, 1),
+        };
+        let ((a_rows, a_cols), (b_rows, b_cols)) = (strides(a, a_turned), strides(b, b_turned));
+        let (m, n, k) = (c.rows as i32, c.cols as i32, inner as i32);
+        self.dispatch(
+            &self.kernels.dot,
+            spread(c.rows * c.cols),
+            &[
+                &a.at,
+                &a_rows,
+                &a_cols,
+                &b.at,
+                &b_rows,
+                &b_cols,
+                &c.at,
+                &(c.stride as i32),
+                &m,
+                &n,
+                &k,
+                &alpha,
+                &beta,
+            ],
+        )
+    }
+
     pub(crate) fn product(
         &self,
         alpha: f32,
@@ -316,33 +371,12 @@ impl Device {
         beta: f32,
         c: Table,
     ) -> Result<()> {
+        for table in [a, b, c] {
+            self.fits(table.at, table.bytes())?;
+        }
         let inner = if a_turned { a.rows } else { a.cols };
         if c.rows.min(c.cols).min(inner) < SKINNY {
-            let strides = |table: Table, turned: bool| match turned {
-                true => (1, table.stride as i32),
-                false => (table.stride as i32, 1),
-            };
-            let ((a_rows, a_cols), (b_rows, b_cols)) = (strides(a, a_turned), strides(b, b_turned));
-            let (m, n, k) = (c.rows as i32, c.cols as i32, inner as i32);
-            return self.dispatch(
-                &self.kernels.dot,
-                spread(c.rows * c.cols),
-                &[
-                    &a.at,
-                    &a_rows,
-                    &a_cols,
-                    &b.at,
-                    &b_rows,
-                    &b_cols,
-                    &c.at,
-                    &(c.stride as i32),
-                    &m,
-                    &n,
-                    &k,
-                    &alpha,
-                    &beta,
-                ],
-            );
+            return self.skinny_product(alpha, (a, a_turned), (b, b_turned), beta, c, inner);
         }
         self.close_encoder();
         let commands = self.commands()?;
@@ -359,6 +393,7 @@ impl Device {
             .products
             .borrow_mut()
             .entry(key)
+            // SAFETY: the kernel holds only the shape and scalars it is given.
             .or_insert_with(|| unsafe {
                 MPSMatrixMultiplication::initWithDevice_transposeLeft_transposeRight_resultRows_resultColumns_interiorColumns_alpha_beta(
                     MPSMatrixMultiplication::alloc(),
@@ -373,6 +408,7 @@ impl Device {
                 )
             })
             .clone();
+        // SAFETY: each table was checked against its buffer above, and the command buffer is open.
         autoreleasepool(|_| unsafe {
             kernel.encodeToCommandBuffer_leftMatrix_rightMatrix_resultMatrix(
                 &commands,

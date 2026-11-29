@@ -14,7 +14,7 @@ pub struct MarkerSet {
     cutoffs: Vec<Option<f32>>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Names {
     ids: HashMap<String, u16>,
     held: Vec<String>,
@@ -78,70 +78,19 @@ impl MarkerSet {
             };
         };
         let (set_at, accession_at) = (table.column("sets"), table.column("accession"));
-        let mut group_names = Vec::<String>::new();
-        let listed = table.rows.iter().filter_map(|fields| fields.get(set_at?));
-        for name in listed
-            .flat_map(|listed| listed.split(','))
-            .filter(|name| !name.is_empty())
-        {
-            if !group_names.iter().any(|held| held == name) {
-                group_names.push(name.to_string());
-            }
-        }
-        let rate_at = group_names
-            .iter()
-            .map(|group| table.column(&format!("ubiquity_{group}")))
-            .collect::<Vec<_>>();
-
-        let mut names = Names::default();
-        let mut accessions = HashSet::new();
-        let mut member_of = vec![Vec::new(); group_names.len()];
-        let mut rates = vec![Vec::new(); group_names.len()];
-        for fields in &table.rows {
-            let Some(name) = fields.get(name_at) else {
-                continue;
-            };
-            if names.id(name).is_some() {
-                continue;
-            }
-            names.push(name);
-            if let Some(accession) = accession_at.and_then(|at| fields.get(at)) {
-                accessions.insert(checkm::bare(accession).to_string());
-            }
-            for (group, held) in group_names.iter().enumerate() {
-                let member = set_at
-                    .and_then(|at| fields.get(at))
-                    .is_some_and(|listed| listed.split(',').any(|entry| entry == held));
-                member_of[group].push(member);
-                let rate = rate_at[group]
-                    .and_then(|at| fields.get(at))
-                    .and_then(|field| field.parse::<f64>().ok())
-                    .unwrap_or(f64::from(u8::from(member)));
-                rates[group].push(rate);
-            }
-        }
-        let mut cutoffs = vec![None; names.len()];
+        let mut group_names = group_names(&table, set_at);
+        let mut models = Models::read(&table, &group_names, name_at, set_at, accession_at);
         let prokaryotic = group_names.len();
-        for lineage in panel.iter().flat_map(|panel| &panel.lineages) {
-            let group = group_names.len();
-            group_names.push(lineage.name.to_string());
-            member_of.push(vec![false; names.len()]);
-            rates.push(vec![0.0; names.len()]);
-            for (model, cutoff) in &lineage.models {
-                if names.id(model).is_some() {
-                    continue;
-                }
-                names.push(model);
-                cutoffs.push(Some(*cutoff as f32));
-                for (held, (member, rate)) in member_of.iter_mut().zip(&mut rates).enumerate() {
-                    member.push(held == group);
-                    rate.push(f64::from(u8::from(held == group)));
-                }
-            }
-        }
+        let cutoffs = models.add_panel(panel, &mut group_names);
         let eukaryotic = (0..group_names.len())
             .map(|group| group >= prokaryotic)
             .collect();
+        let Models {
+            names,
+            accessions,
+            member_of,
+            rates,
+        } = models;
         Self {
             names,
             accessions,
@@ -208,5 +157,108 @@ impl MarkerSet {
 
     pub fn name(&self, marker: u16) -> &str {
         self.names.name(marker)
+    }
+}
+
+fn group_names(table: &Table, set_at: Option<usize>) -> Vec<String> {
+    let mut group_names = Vec::<String>::new();
+    let listed = table.rows.iter().filter_map(|fields| fields.get(set_at?));
+    for name in listed
+        .flat_map(|listed| listed.split(','))
+        .filter(|name| !name.is_empty())
+    {
+        if !group_names.iter().any(|held| held == name) {
+            group_names.push(name.to_string());
+        }
+    }
+    group_names
+}
+
+struct Models {
+    names: Names,
+    accessions: HashSet<String>,
+    member_of: Vec<Vec<bool>>,
+    rates: Vec<Vec<f64>>,
+}
+
+impl Models {
+    fn read(
+        table: &Table,
+        group_names: &[String],
+        name_at: usize,
+        set_at: Option<usize>,
+        accession_at: Option<usize>,
+    ) -> Self {
+        let rate_at = group_names
+            .iter()
+            .map(|group| table.column(&format!("ubiquity_{group}")))
+            .collect::<Vec<_>>();
+
+        let mut names = Names::default();
+        let mut accessions = HashSet::new();
+        let mut member_of = vec![Vec::new(); group_names.len()];
+        let mut rates = vec![Vec::new(); group_names.len()];
+        for fields in &table.rows {
+            let Some(name) = fields.get(name_at) else {
+                continue;
+            };
+            if names.id(name).is_some() {
+                continue;
+            }
+            names.push(name);
+            if let Some(accession) = accession_at.and_then(|at| fields.get(at)) {
+                accessions.insert(checkm::bare(accession).to_string());
+            }
+            for (group, held) in group_names.iter().enumerate() {
+                let member = set_at
+                    .and_then(|at| fields.get(at))
+                    .is_some_and(|listed| listed.split(',').any(|entry| entry == held));
+                member_of[group].push(member);
+                let rate = rate_at[group]
+                    .and_then(|at| fields.get(at))
+                    .and_then(|field| field.parse::<f64>().ok())
+                    .unwrap_or(f64::from(u8::from(member)));
+                rates[group].push(rate);
+            }
+        }
+        Self {
+            names,
+            accessions,
+            member_of,
+            rates,
+        }
+    }
+
+    fn add_panel(
+        &mut self,
+        panel: Option<&Panel>,
+        group_names: &mut Vec<String>,
+    ) -> Vec<Option<f32>> {
+        let Self {
+            names,
+            member_of,
+            rates,
+            ..
+        } = self;
+        let mut cutoffs = vec![None; names.len()];
+        for lineage in panel.iter().flat_map(|panel| &panel.lineages) {
+            let group = group_names.len();
+            group_names.push(lineage.name.to_string());
+            member_of.push(vec![false; names.len()]);
+            rates.push(vec![0.0; names.len()]);
+            for (model, cutoff) in &lineage.models {
+                if names.id(model).is_some() {
+                    continue;
+                }
+                names.push(model);
+                cutoffs.push(Some(*cutoff as f32));
+                for (held, (member, rate)) in member_of.iter_mut().zip(rates.iter_mut()).enumerate()
+                {
+                    member.push(held == group);
+                    rate.push(f64::from(u8::from(held == group)));
+                }
+            }
+        }
+        cutoffs
     }
 }

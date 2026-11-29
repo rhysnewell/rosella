@@ -210,16 +210,21 @@ pub fn upgrade(
     let mut fields = key.split('\t').collect::<Vec<_>>();
     let floor = floor.to_string();
     fields[FLOOR_FIELD] = &floor;
-    let key = fields.join("\t");
-    let path = write_path(directory, &key);
-    match write(&path, &key, set, rows) {
-        Ok(()) => {
-            debug!("Marker cache: rekeyed {}", path.display());
-            if path != held {
-                let _ = fs::remove_file(held);
-            }
-        }
-        Err(error) => warn!("Marker cache: {error} ({})", path.display()),
+    store(directory, &fields.join("\t"), set, rows, Some(held));
+}
+
+// The run keeps its rows when the write fails, so the warning only says the next run calls again.
+pub fn store(directory: &Path, key: &str, set: &MarkerSet, rows: &Rows, replaced: Option<&Path>) {
+    let path = write_path(directory, key);
+    if let Err(error) = write(&path, key, set, rows) {
+        warn!("Marker cache: {error} ({})", path.display());
+        return;
+    }
+    debug!("Marker cache: wrote {}", path.display());
+    if let Some(old) = replaced.filter(|old| *old != path)
+        && let Err(error) = fs::remove_file(old)
+    {
+        warn!("Marker cache: {error} removing {}", old.display());
     }
 }
 

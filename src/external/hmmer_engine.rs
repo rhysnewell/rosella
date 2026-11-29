@@ -60,13 +60,16 @@ impl ProteinFile {
 
 pub fn each_protein(path: &Path, mut visit: impl FnMut(usize, &str) -> Result<()>) -> Result<()> {
     let mut lines = BufReader::new(File::open(path)?).lines();
-    while let (Some(header), Some(protein)) = (lines.next(), lines.next()) {
+    while let Some(header) = lines.next() {
         let header = header?;
         let id = header
             .strip_prefix('>')
             .and_then(|id| id.parse::<usize>().ok())
             .ok_or_else(|| anyhow!("{} holds a bad header {header}", path.display()))?;
-        visit(id, &protein?)?;
+        let protein = lines
+            .next()
+            .ok_or_else(|| anyhow!("{} ends after the header {header}", path.display()))??;
+        visit(id, &protein)?;
     }
     Ok(())
 }
@@ -225,23 +228,7 @@ pub fn search_held(
     let mut slice = |targets: &mut Vec<Sequence>| -> Result<()> {
         slices += 1;
         progress.set_length((slices * queries.len()) as u64);
-        let found = crate::pool::install(|| {
-            order
-                .par_iter()
-                .with_max_len(1)
-                .map(|model| {
-                    let query = &queries[*model];
-                    let text = rows(query, query.scan(targets, 0));
-                    progress.inc(1);
-                    text.map(|text| (*model, text))
-                })
-                .collect::<Result<Vec<_>>>()
-        })?;
-        let mut tables = vec![String::new(); queries.len()];
-        for (model, text) in found {
-            tables[model] = text;
-        }
-        table.extend(tables);
+        table.extend(slice_tables(&queries, &order, targets, &progress)?);
         targets.clear();
         Ok(())
     };
@@ -266,4 +253,29 @@ pub fn search_held(
         started.elapsed().as_secs_f64()
     );
     Ok(table)
+}
+
+fn slice_tables(
+    queries: &[Query],
+    order: &[usize],
+    targets: &[Sequence],
+    progress: &crate::progress::Bar,
+) -> Result<Vec<String>> {
+    let found = crate::pool::install(|| {
+        order
+            .par_iter()
+            .with_max_len(1)
+            .map(|model| {
+                let query = &queries[*model];
+                let text = rows(query, query.scan(targets, 0));
+                progress.inc(1);
+                text.map(|text| (*model, text))
+            })
+            .collect::<Result<Vec<_>>>()
+    })?;
+    let mut tables = vec![String::new(); queries.len()];
+    for (model, text) in found {
+        tables[model] = text;
+    }
+    Ok(tables)
 }

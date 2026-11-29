@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use anyhow::Result;
 use log::debug;
 
 use super::{Refiner, Round};
@@ -13,22 +14,22 @@ use crate::refine::proposal::{
 use crate::refine::{bisect, peel};
 
 impl Refiner<'_> {
-    pub(super) fn propose(&self, bin_id: usize, round: &Round) -> Proposal {
+    pub(super) fn propose(&self, bin_id: usize, round: &Round) -> Result<Proposal> {
         let indices = &self.refined.bins[&bin_id];
         let Some(stats) = round.stats.get(&bin_id) else {
-            return Proposal::TooFewContigs;
+            return Ok(Proposal::TooFewContigs);
         };
         let lengths = self.features.contig_lengths(indices);
 
-        let partition = self.propose_partition(bin_id, indices, stats, &lengths, round);
+        let partition = self.propose_partition(bin_id, indices, stats, &lengths, round)?;
         if matches!(partition, Proposal::Accepted(..)) {
-            return partition;
+            return Ok(partition);
         }
         let peeled = {
             let _timer = crate::timing::scope("peel");
             self.peel(indices, stats, &lengths)
         };
-        match peeled {
+        Ok(match peeled {
             Some(outcome) => {
                 debug!(
                     "Peel: {} contigs off bin {} of {}",
@@ -39,7 +40,7 @@ impl Refiner<'_> {
                 Proposal::Accepted(Trigger::Peeled, outcome)
             }
             None => partition,
-        }
+        })
     }
 
     fn propose_partition(
@@ -49,7 +50,7 @@ impl Refiner<'_> {
         stats: &BinStats,
         lengths: &[usize],
         round: &Round,
-    ) -> Proposal {
+    ) -> Result<Proposal> {
         let bin_size = lengths.iter().sum::<usize>();
         let over_budget = match (
             self.judges.contamination.get(&bin_id),
@@ -59,17 +60,15 @@ impl Refiner<'_> {
             _ => false,
         };
         if indices.len() < MIN_SPLIT_CONTIGS {
-            return Proposal::TooFewContigs;
+            return Ok(Proposal::TooFewContigs);
         }
         let max = self.settings.max_bin_size;
         let Some(trigger) =
             should_split(stats, lengths, bin_size, over_budget, max, round.thresholds)
         else {
-            return Proposal::NoTrigger;
+            return Ok(Proposal::NoTrigger);
         };
-        let Some(result) = self.cluster_bin(indices) else {
-            return Proposal::NoClustering(trigger);
-        };
+        let result = self.cluster_bin(indices)?;
         debug!(
             "Bin {} of {} contigs: {} clusters, validity {:.3}",
             bin_id,
@@ -81,7 +80,7 @@ impl Refiner<'_> {
             let _timer = crate::timing::scope("accept");
             self.accept(indices, stats, result, round)
         };
-        match accepted {
+        Ok(match accepted {
             Ok(outcome) => {
                 debug!(
                     "Split: bin {} of {} contigs into {}",
@@ -92,7 +91,7 @@ impl Refiner<'_> {
                 Proposal::Accepted(trigger, outcome)
             }
             Err(rejection) => Proposal::Rejected(trigger, rejection),
-        }
+        })
     }
 
     fn stands(&self, outcome: &SplitOutcome) -> bool {
@@ -147,7 +146,7 @@ impl Refiner<'_> {
         peeled.is_empty() || !peeled.is_disjoint(&held)
     }
 
-    fn cluster_bin(&self, indices: &[usize]) -> Option<Partitioning> {
+    fn cluster_bin(&self, indices: &[usize]) -> Result<Partitioning> {
         let graph = crate::refine::split_graph::bin_graph(
             &self.features,
             self.judges.assembly,
@@ -162,7 +161,6 @@ impl Refiner<'_> {
             crate::defaults::PARTITION_SEED,
             self.settings.partition.for_split(),
         )
-        .ok()
     }
 
     fn accept(

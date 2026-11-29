@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 
-use crate::markers::checkm::bare;
+use crate::markers::checkm::{Panel, bare};
 
 pub struct Relatives {
     clan_of: HashMap<String, String>,
@@ -8,23 +8,13 @@ pub struct Relatives {
 }
 
 impl Relatives {
-    pub fn parse(models: &str, clans: &str) -> Self {
-        let clan_of = clans
-            .lines()
-            .skip(1)
-            .filter_map(|line| {
-                let mut fields = line.split('\t');
-                let pfam = fields.next()?;
-                let clan = fields.next().filter(|clan| !clan.is_empty())?;
-                Some((pfam.to_string(), clan.to_string()))
-            })
+    pub fn of(panel: &Panel) -> Self {
+        let clan_of = panel
+            .clans()
+            .map(|(pfam, clan)| (pfam.to_string(), clan.to_string()))
             .collect::<HashMap<_, _>>();
         let mut members = HashMap::<String, Vec<String>>::new();
-        for model in models
-            .lines()
-            .skip(1)
-            .filter_map(|line| line.split('\t').next())
-        {
+        for model in panel.model_names() {
             if let Some(clan) = clan_of.get(bare(model)) {
                 members
                     .entry(clan.clone())

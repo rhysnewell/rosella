@@ -75,52 +75,13 @@ fn weighted_dip(x: &[f64], w: &[f64]) -> f64 {
     if n < 2 {
         return 0.0;
     }
-    let mut xs = vec![0.0; n + 1];
-    xs[1..].copy_from_slice(x);
-    let mut lower = vec![0.0; n + 1];
-    let mut upper = vec![0.0; n + 1];
-    let mut total = 0.0;
-    for j in 1..=n {
-        lower[j] = total;
-        total += w[j - 1];
-        upper[j] = total;
-    }
+    let (steps, total) = Steps::new(x, w);
     if total <= 0.0 {
         return 0.0;
     }
 
-    let mut mn = vec![0usize; n + 1];
-    mn[1] = 1;
-    for j in 2..=n {
-        mn[j] = j - 1;
-        loop {
-            let mnj = mn[j];
-            let mnmnj = mn[mnj];
-            if mnj == 1
-                || (xs[j] - xs[mnj]) * (lower[mnj] - lower[mnmnj])
-                    < (xs[mnj] - xs[mnmnj]) * (lower[j] - lower[mnj])
-            {
-                break;
-            }
-            mn[j] = mnmnj;
-        }
-    }
-    let mut mj = vec![0usize; n + 1];
-    mj[n] = n;
-    for k in (1..n).rev() {
-        mj[k] = k + 1;
-        loop {
-            let mjk = mj[k];
-            let mjmjk = mj[mjk];
-            if mjk == n
-                || (xs[k] - xs[mjk]) * (upper[mjk] - upper[mjmjk])
-                    < (xs[mjk] - xs[mjmjk]) * (upper[k] - upper[mjk])
-            {
-                break;
-            }
-            mj[k] = mjmjk;
-        }
-    }
+    let mn = steps.minorant(n);
+    let mj = steps.majorant(n);
 
     let mut low = 1;
     let mut high = n;
@@ -135,8 +96,6 @@ fn weighted_dip(x: &[f64], w: &[f64]) -> f64 {
             i += 1;
         }
         let l_gcm = i;
-        let mut ig = l_gcm;
-        let mut ix = l_gcm - 1;
 
         lcm[1] = low;
         let mut i = 1;
@@ -145,6 +104,96 @@ fn weighted_dip(x: &[f64], w: &[f64]) -> f64 {
             i += 1;
         }
         let l_lcm = i;
+
+        let (d, ig, ih) = steps.widest_gap(&gcm, &lcm, l_gcm, l_lcm);
+        if d < dip {
+            break;
+        }
+
+        dip = dip.max(steps.side_dips(&gcm, &lcm, (ig, l_gcm), (ih, l_lcm)));
+        if low == gcm[ig] && high == lcm[ih] {
+            break;
+        }
+        low = gcm[ig];
+        high = lcm[ih];
+    }
+    dip / (2.0 * total)
+}
+
+struct Steps {
+    xs: Vec<f64>,
+    lower: Vec<f64>,
+    upper: Vec<f64>,
+}
+
+impl Steps {
+    fn new(x: &[f64], w: &[f64]) -> (Self, f64) {
+        let n = x.len();
+        let mut xs = vec![0.0; n + 1];
+        xs[1..].copy_from_slice(x);
+        let mut lower = vec![0.0; n + 1];
+        let mut upper = vec![0.0; n + 1];
+        let mut total = 0.0;
+        for j in 1..=n {
+            lower[j] = total;
+            total += w[j - 1];
+            upper[j] = total;
+        }
+        (Self { xs, lower, upper }, total)
+    }
+
+    fn minorant(&self, n: usize) -> Vec<usize> {
+        let Self { xs, lower, .. } = self;
+        let mut mn = vec![0usize; n + 1];
+        mn[1] = 1;
+        for j in 2..=n {
+            mn[j] = j - 1;
+            loop {
+                let mnj = mn[j];
+                let mnmnj = mn[mnj];
+                if mnj == 1
+                    || (xs[j] - xs[mnj]) * (lower[mnj] - lower[mnmnj])
+                        < (xs[mnj] - xs[mnmnj]) * (lower[j] - lower[mnj])
+                {
+                    break;
+                }
+                mn[j] = mnmnj;
+            }
+        }
+        mn
+    }
+
+    fn majorant(&self, n: usize) -> Vec<usize> {
+        let Self { xs, upper, .. } = self;
+        let mut mj = vec![0usize; n + 1];
+        mj[n] = n;
+        for k in (1..n).rev() {
+            mj[k] = k + 1;
+            loop {
+                let mjk = mj[k];
+                let mjmjk = mj[mjk];
+                if mjk == n
+                    || (xs[k] - xs[mjk]) * (upper[mjk] - upper[mjmjk])
+                        < (xs[mjk] - xs[mjmjk]) * (upper[k] - upper[mjk])
+                {
+                    break;
+                }
+                mj[k] = mjmjk;
+            }
+        }
+        mj
+    }
+
+    fn widest_gap(
+        &self,
+        gcm: &[usize],
+        lcm: &[usize],
+        l_gcm: usize,
+        l_lcm: usize,
+    ) -> (f64, usize, usize) {
+        let Self { xs, lower, upper } = self;
+        let mut ig = l_gcm;
+        let mut ix = l_gcm - 1;
         let mut ih = l_lcm;
         let mut iv = 2;
 
@@ -189,10 +238,17 @@ fn weighted_dip(x: &[f64], w: &[f64]) -> f64 {
                 }
             }
         }
-        if d < dip {
-            break;
-        }
+        (d, ig, ih)
+    }
 
+    fn side_dips(
+        &self,
+        gcm: &[usize],
+        lcm: &[usize],
+        (ig, l_gcm): (usize, usize),
+        (ih, l_lcm): (usize, usize),
+    ) -> f64 {
+        let Self { xs, lower, upper } = self;
         let mut dip_l = 0.0f64;
         for j in ig..l_gcm {
             let jb = gcm[j + 1];
@@ -213,12 +269,6 @@ fn weighted_dip(x: &[f64], w: &[f64]) -> f64 {
                 dip_u = dip_u.max(t);
             }
         }
-        dip = dip.max(dip_l.max(dip_u));
-        if low == gcm[ig] && high == lcm[ih] {
-            break;
-        }
-        low = gcm[ig];
-        high = lcm[ih];
+        dip_l.max(dip_u)
     }
-    dip / (2.0 * total)
 }

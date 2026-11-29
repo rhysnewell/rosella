@@ -25,7 +25,7 @@ use crate::progress::{self, Stage};
 use corpus::{Corpus, Inputs, Scales, depth_of, embedded};
 use draw::Draw;
 use labelled::{Labelled, corpus::half_depths};
-use optim::{Epochs, Plateau, Run, Schedule};
+use optim::{Epochs, Plateau, Run, Schedule, Trained};
 use towers::Towers;
 
 pub(crate) const VIEWS_PER_STEP: usize = 4096;
@@ -119,6 +119,37 @@ pub fn kept_carriers(families: &[Vec<u32>], keep: impl Fn(u32) -> bool) -> Vec<V
         .collect()
 }
 
+fn run_epochs(
+    shape: &Epochs,
+    run: Run,
+    corpus: &Corpus,
+    net: &mut Towers,
+    mut engine: towers::Engine,
+    inputs: &Inputs,
+) -> Result<Trained> {
+    // Marker steps draw from a stream of their own, so the normal steps draw as they would
+    // without them.
+    let mut apart_rng = StdRng::seed_from_u64(crate::digest::mix(inputs.seed));
+    let trained = shape.run(run, |rng, contigs, rate, apart| {
+        if contigs.is_empty() {
+            return Ok(None);
+        }
+        let rng = if apart { &mut apart_rng } else { rng };
+        let batch = corpus.batch(rng, contigs, inputs.stretches, apart);
+        let drop = Some((DROPOUT, rng.random::<u64>()));
+        let (loss, rows) = net.train_step(
+            &mut engine,
+            (batch.features, &batch.labels, &batch.mates),
+            drop,
+            rate,
+            TEMPERATURE,
+        )?;
+        Ok(Some((loss, batch.labels, rows)))
+    })?;
+    net.finish(engine)?;
+    Ok(trained)
+}
+
 impl Learned {
     pub fn new(net: Towers, scales: corpus::Scales) -> Self {
         Self { net, scales }
@@ -143,7 +174,7 @@ impl Learned {
         let mut rng = StdRng::seed_from_u64(inputs.seed);
         let mut net = Towers::new(corpus.scales.width(), corpus.scales.split(), &mut rng);
         let mut schedule = Schedule::new(epochs * per_epoch, PEAK_RATE);
-        let mut engine = net.engine(DECAY)?;
+        let engine = net.engine(DECAY)?;
         let mut draw = Draw::new(inputs.lengths, inputs.fast);
         let mut plateau = Plateau::new(inputs.patience);
         let run = Run {
@@ -161,26 +192,7 @@ impl Learned {
             offset: 0,
             extra: &chunks,
         };
-        // Marker steps draw from a stream of their own, so the normal steps draw as they would
-        // without them.
-        let mut apart_rng = StdRng::seed_from_u64(crate::digest::mix(inputs.seed));
-        let trained = shape.run(run, |rng, contigs, rate, apart| {
-            if contigs.is_empty() {
-                return Ok(None);
-            }
-            let rng = if apart { &mut apart_rng } else { rng };
-            let batch = corpus.batch(rng, contigs, stretches, apart);
-            let drop = Some((DROPOUT, rng.random::<u64>()));
-            let (loss, rows) = net.train_step(
-                &mut engine,
-                (batch.features, &batch.labels, &batch.mates),
-                drop,
-                rate,
-                TEMPERATURE,
-            )?;
-            Ok(Some((loss, batch.labels, rows)))
-        })?;
-        net.finish(engine)?;
+        let trained = run_epochs(&shape, run, &corpus, &mut net, engine, inputs)?;
         progress.set_message(format!(
             "{} contigs, {} of {epochs} epochs{}, loss {:.4}",
             corpus.contigs,

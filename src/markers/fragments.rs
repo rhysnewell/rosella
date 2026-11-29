@@ -59,11 +59,20 @@ impl Model {
     }
 }
 
-pub fn gathering(hmm: &Path) -> Result<Bars> {
-    Ok(bars_in(&std::fs::read_to_string(hmm)?, true))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cutoffs {
+    Gathering,
+    RelaxedToNoise,
 }
 
-pub(crate) fn bars_in(text: &str, relax_to_noise: bool) -> Bars {
+pub fn gathering(hmm: &Path) -> Result<Bars> {
+    Ok(bars_in(
+        &std::fs::read_to_string(hmm)?,
+        Cutoffs::RelaxedToNoise,
+    ))
+}
+
+pub(crate) fn bars_in(text: &str, cutoffs: Cutoffs) -> Bars {
     let mut bars = Bars::new();
     let mut model = Model::default();
     for line in text.lines() {
@@ -71,9 +80,12 @@ pub(crate) fn bars_in(text: &str, relax_to_noise: bool) -> Bars {
             model.flush(&mut bars);
             model.name = Some(rest.trim().to_string());
         } else if let Some(rest) = line.strip_prefix("GA") {
-            model.gathering = cutoffs(rest);
-        } else if let Some(rest) = line.strip_prefix("NC").filter(|_| relax_to_noise) {
-            model.noise = cutoffs(rest);
+            model.gathering = self::cutoffs(rest);
+        } else if let Some(rest) = line
+            .strip_prefix("NC")
+            .filter(|_| cutoffs == Cutoffs::RelaxedToNoise)
+        {
+            model.noise = self::cutoffs(rest);
         } else if line.starts_with("//") {
             model.flush(&mut bars);
         }

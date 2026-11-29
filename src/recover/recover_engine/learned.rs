@@ -76,7 +76,7 @@ fn learn(
     given: bool,
     markers: Option<&ContigMarkers>,
 ) -> Result<()> {
-    let _gpu = gemm::gpu(settings.gpu);
+    let _gpu = gemm::gpu(settings.gpu)?;
     let table = args.reads.coverage.coverage_file.as_deref();
     let entry = match &settings.space_cache {
         Some(cache) => space_key(tables, settings, dir, table, !given && markers.is_some())?
@@ -227,7 +227,7 @@ fn space_key(
         settings.patience.to_string(),
         settings.stretches.to_string(),
         settings.fast_train.to_string(),
-        match settings.gpu {
+        match crate::learned::device::is_open() {
             true => env!("ROSELLA_DEVICE_DIGEST"),
             false => "cpu",
         }
@@ -262,7 +262,7 @@ impl RecoverEngine {
     pub(super) fn learn_labelled(&mut self, contigs: &[usize]) -> Result<()> {
         let cutoff = self.settings.lengths.cutoff;
         let long = self.long_end(contigs);
-        let _gpu = gemm::gpu(self.settings.gpu);
+        let _gpu = gemm::gpu(self.settings.gpu)?;
         let labels = self.given_labels(&contigs[..long]);
         let tables = &self.tables;
         let training = training(tables, cutoff)?;

@@ -20,24 +20,7 @@ struct Match {
 impl RecoverEngine {
     pub(super) fn write_sources(&self, labelled: &[(String, Vec<usize>)]) -> Result<()> {
         let lengths = self.lengths();
-        let owners = self
-            .candidates
-            .iter()
-            .map(|set| {
-                let mut owner = vec![u32::MAX; lengths.len()];
-                for (bin, (_, contigs)) in set.bins.iter().enumerate() {
-                    for contig in contigs {
-                        owner[*contig] = bin as u32;
-                    }
-                }
-                let bases = set
-                    .bins
-                    .iter()
-                    .map(|(_, contigs)| bases(lengths, contigs))
-                    .collect::<Vec<usize>>();
-                (owner, bases)
-            })
-            .collect::<Vec<_>>();
+        let owners = self.owners(lengths);
         let path = Path::new(&self.output_directory).join(SOURCES_FILE);
         let mut sink = BufWriter::new(std::fs::File::create(path)?);
         let columns = self
@@ -49,32 +32,8 @@ impl RecoverEngine {
         let mut credit = HashMap::<&str, (usize, usize)>::new();
         for (name, contigs) in labelled {
             let bp = bases(lengths, contigs);
-            let matches = owners
-                .iter()
-                .map(|(owner, sizes)| {
-                    let bin_of = |contig: usize| {
-                        (owner[contig] != u32::MAX).then_some(owner[contig] as usize)
-                    };
-                    heir(contigs, bin_of, |contig| lengths[contig]).map(|(bin, held)| Match {
-                        bin,
-                        jaccard: held as f64 / (bp + sizes[bin] - held) as f64,
-                    })
-                })
-                .collect::<Vec<_>>();
-            let best = top(
-                matches
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(set, found)| Some((set, found.as_ref()?.jaccard))),
-                f64::total_cmp,
-            );
-            let (origin, jaccard) = match best {
-                Some((set, jaccard)) if jaccard > 0.5 => {
-                    (self.candidates[set].name.as_str(), jaccard)
-                }
-                Some((_, jaccard)) => (PARTITION, jaccard),
-                None => (PARTITION, 0.0),
-            };
+            let matches = matches(&owners, contigs, lengths, bp);
+            let (origin, jaccard) = self.origin(&matches);
             let entry = credit.entry(origin).or_default();
             entry.0 += 1;
             entry.1 += bp;
@@ -95,6 +54,41 @@ impl RecoverEngine {
         }
         sink.flush()?;
         self.write_ensemble(&credit)
+    }
+
+    fn owners(&self, lengths: &[usize]) -> Vec<(Vec<u32>, Vec<usize>)> {
+        self.candidates
+            .iter()
+            .map(|set| {
+                let mut owner = vec![u32::MAX; lengths.len()];
+                for (bin, (_, contigs)) in set.bins.iter().enumerate() {
+                    for contig in contigs {
+                        owner[*contig] = bin as u32;
+                    }
+                }
+                let bases = set
+                    .bins
+                    .iter()
+                    .map(|(_, contigs)| bases(lengths, contigs))
+                    .collect::<Vec<usize>>();
+                (owner, bases)
+            })
+            .collect()
+    }
+
+    fn origin(&self, matches: &[Option<Match>]) -> (&str, f64) {
+        let best = top(
+            matches
+                .iter()
+                .enumerate()
+                .filter_map(|(set, found)| Some((set, found.as_ref()?.jaccard))),
+            f64::total_cmp,
+        );
+        match best {
+            Some((set, jaccard)) if jaccard > 0.5 => (self.candidates[set].name.as_str(), jaccard),
+            Some((_, jaccard)) => (PARTITION, jaccard),
+            None => (PARTITION, 0.0),
+        }
     }
 
     fn write_ensemble(&self, credit: &HashMap<&str, (usize, usize)>) -> Result<()> {
@@ -124,4 +118,23 @@ impl RecoverEngine {
         sink.flush()?;
         Ok(())
     }
+}
+
+fn matches(
+    owners: &[(Vec<u32>, Vec<usize>)],
+    contigs: &[usize],
+    lengths: &[usize],
+    bp: usize,
+) -> Vec<Option<Match>> {
+    owners
+        .iter()
+        .map(|(owner, sizes)| {
+            let bin_of =
+                |contig: usize| (owner[contig] != u32::MAX).then_some(owner[contig] as usize);
+            heir(contigs, bin_of, |contig| lengths[contig]).map(|(bin, held)| Match {
+                bin,
+                jaccard: held as f64 / (bp + sizes[bin] - held) as f64,
+            })
+        })
+        .collect()
 }

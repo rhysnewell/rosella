@@ -95,7 +95,7 @@ where
     drop(receiver);
     reader
         .join()
-        .map_err(|_| anyhow!("the assembly reader panicked"))?;
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     spent.report();
     outcome.map(|()| walked)
 }

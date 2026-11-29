@@ -2,6 +2,7 @@ use log::debug;
 
 use super::eukaryote::LEAST_READINGS;
 use super::multicopy::BINNED_COMPLETENESS;
+use super::readings::Count;
 use super::{ContigMarkers, Tally, checkm::Copies};
 use crate::quality::{Bars, Quality, Scorer};
 
@@ -80,7 +81,7 @@ impl ContigMarkers {
         if !self.reads_checkm(contigs, quality) {
             return quality;
         }
-        match self.checkm_read(contigs, counts, quality.set.into(), true) {
+        match self.checkm_read(contigs, counts, quality.set.into(), Count::Judged) {
             Some(reading) if reading.contamination > quality.contamination => Quality {
                 contamination: reading.contamination,
                 ..quality

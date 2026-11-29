@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 
 use anyhow::{Context, Result, bail};
@@ -73,7 +73,7 @@ impl Families {
 
     // The rates count a family once per sequence, so a repeated family adds nothing.
     pub fn call<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Call {
-        let unique = names.into_iter().collect::<HashSet<_>>();
+        let unique = names.into_iter().collect::<BTreeSet<_>>();
         unique
             .into_iter()
             .filter_map(|name| self.0.get(name).copied())
@@ -93,7 +93,7 @@ impl Viruses {
         let models = zstd::decode_all(MODELS_ZST)?;
         let mut table = String::new();
         flate2::read::GzDecoder::new(TABLE_GZ).read_to_string(&mut table)?;
-        let bars = fragments::bars_in(std::str::from_utf8(&models)?, false);
+        let bars = fragments::bars_in(std::str::from_utf8(&models)?, fragments::Cutoffs::Gathering);
         let floor = fragments::floor(&bars, 1.0);
         Ok(Self {
             models,

@@ -10,8 +10,8 @@ use ndarray::{Array2, Axis};
 
 use crate::get_file_reader;
 
-// One row per contig, ordered the same way in every field. A row is the per sample mean
-// and variance interleaved, which is the order the coverage distance reads it in.
+// Short contigs are read in later, so table and average_depths can hold only a prefix of the rows
+// names and lengths hold. Means and variances interleave in the order the distance reads them.
 pub struct CoverageTable {
     pub table: Array2<f64>,
     pub average_depths: Vec<f64>,
@@ -305,7 +305,7 @@ impl Layout {
 
         match self {
             Self::SharedLength => {
-                let length = number(fields.next(), &name)? as usize;
+                let length = length(fields.next(), &name)?;
                 let average_depth = number(fields.next(), &name)?;
                 let values = fields
                     .map(|field| number(Some(field), &name))
@@ -330,7 +330,7 @@ impl Layout {
                         );
                     }
                     if sample == 0 {
-                        length = number(Some(triple[0]), &name)? as usize;
+                        length = self::length(Some(triple[0]), &name)?;
                     }
                     values.push(number(Some(triple[1]), &name)?);
                     values.push(number(Some(triple[2]), &name)?);
@@ -380,9 +380,19 @@ pub(crate) fn file_name(path: &str) -> &str {
 }
 
 fn number(field: Option<&str>, contig: &str) -> Result<f64> {
-    let field = field.ok_or_else(|| anyhow!("contig {} has too few columns", contig))?;
+    let field = field.ok_or_else(|| anyhow!("contig {contig} has too few columns"))?;
     field
         .trim()
         .parse::<f64>()
-        .map_err(|_| anyhow!("contig {} has `{}` where a number belongs", contig, field))
+        .ok()
+        .filter(|value| value.is_finite())
+        .with_context(|| format!("contig {contig} has `{field}` where a depth belongs"))
+}
+
+fn length(field: Option<&str>, contig: &str) -> Result<usize> {
+    let field = field.ok_or_else(|| anyhow!("contig {contig} has too few columns"))?;
+    field
+        .trim()
+        .parse::<usize>()
+        .with_context(|| format!("contig {contig} has `{field}` where a length belongs"))
 }

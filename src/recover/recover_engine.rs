@@ -164,7 +164,7 @@ impl RecoverEngine {
     }
 
     pub fn run(mut self) -> Result<()> {
-        let _gpu = crate::learned::gemm::gpu(self.settings.gpu);
+        let _gpu = crate::learned::gemm::gpu(self.settings.gpu)?;
         let all_contigs = (0..self.tables.coverage.contig_names.len()).collect::<Vec<usize>>();
         if self.recovers {
             self.recover_own(&all_contigs)?;
@@ -249,7 +249,7 @@ impl RecoverEngine {
             outlier_percentage(&partitioning)
         );
 
-        let mut refined = self.refine_clusters(partitioning, &graph, &knn);
+        let mut refined = self.refine_clusters(partitioning, &graph, &knn)?;
         if !self.candidates.is_empty() {
             self.revote(&mut refined, all_contigs);
         }
@@ -305,7 +305,7 @@ impl RecoverEngine {
 fn joined(marking: JoinHandle<Result<ContigMarkers>>) -> Result<ContigMarkers> {
     marking
         .join()
-        .map_err(|_| anyhow::anyhow!("the marker annotation panicked"))?
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 fn outlier_percentage(partitioning: &Partitioning) -> f64 {

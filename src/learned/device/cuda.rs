@@ -12,13 +12,14 @@ use cudarc::driver::{
 };
 use cudarc::nvrtc::{CompileOptions, compile_ptx_with_opts};
 
-use crate::learned::device::{Launch, Ptr, Table};
+use crate::learned::device::{Launch, Plain, Ptr, Table};
 
 const SOURCE: &str = concat!(include_str!("kernels.cu"), "\n", include_str!("nearest.cu"));
 // Data centre cards run doubles at a half or a third of the float rate. Gaming cards run them at a
 // 32nd or a 64th, where the coverage distance in f64 would be slower than on the cores.
 const SLOWEST_DOUBLES: i32 = 4;
 
+// SAFETY: a Ptr is a transparent u64, the device address a kernel parameter takes.
 unsafe impl DeviceRepr for Ptr {}
 
 macro_rules! cuda_kernels {
@@ -41,6 +42,8 @@ macro_rules! cuda_kernels {
                 pub(crate) fn $name(&self, launch: Launch, $($arg: $kind),*) -> Result<()> {
                     let mut call = self.stream.launch_builder(&self.kernels.$name);
                     $(call.arg(&$arg);)*
+                    // SAFETY: the arguments match the kernel's parameters one for one, and each
+                    // caller sizes its extents from the buffers it allocated.
                     unsafe { call.launch(config(launch)) }?;
                     Ok(())
                 }
@@ -70,6 +73,7 @@ pub(crate) struct Device {
 impl Device {
     // Every library loads at run time, so a machine without CUDA runs the same binary on its cores.
     pub(crate) fn missing() -> Option<String> {
+        // SAFETY: each probe only asks whether its library loads.
         let found = unsafe {
             [
                 ("libcuda", cudarc::driver::sys::is_culib_present()),
@@ -145,15 +149,18 @@ impl Device {
         Ok(())
     }
 
-    pub(crate) fn upload<T>(&self, at: Ptr, values: &[T]) -> Result<()> {
+    pub(crate) fn upload<T: Plain>(&self, at: Ptr, values: &[T]) -> Result<()> {
         self.fits(at, size_of_val(values))?;
+        // SAFETY: fits keeps the copy inside a held buffer, and the stream is synchronised before
+        // any buffer is let go.
         unsafe { result::memcpy_htod_async(at.0, values, self.stream.cu_stream()) }?;
         Ok(())
     }
 
-    pub(crate) fn download<T: Copy + Default>(&self, at: Ptr, len: usize) -> Result<Vec<T>> {
+    pub(crate) fn download<T: Plain>(&self, at: Ptr, len: usize) -> Result<Vec<T>> {
         self.fits(at, len * size_of::<T>())?;
         let mut values = vec![T::default(); len];
+        // SAFETY: fits keeps the copy inside a held buffer, and Plain takes any bytes it holds.
         unsafe { result::memcpy_dtoh_async(&mut values, at.0, self.stream.cu_stream()) }?;
         self.stream.synchronize()?;
         Ok(values)
@@ -176,7 +183,12 @@ impl Device {
             true => cublasOperation_t::CUBLAS_OP_T,
             false => cublasOperation_t::CUBLAS_OP_N,
         };
+        for table in [a, b, c] {
+            self.fits(table.at, table.bytes())?;
+        }
         let inner = if a_turned { a.rows } else { a.cols };
+        // SAFETY: fits holds each table inside a held buffer, and the stride and extents passed
+        // are the ones it checked.
         unsafe {
             sgemm(
                 *self.blas.handle(),

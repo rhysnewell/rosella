@@ -10,7 +10,8 @@ use needletail::parser::{LineEnding, write_fasta};
 
 use crate::cli::ScoreArgs;
 use crate::cli::markers::checkm_lineage;
-use crate::markers::Annotator;
+use crate::markers::genome_tree::Lineage;
+use crate::markers::{Annotator, ContigMarkers};
 use crate::quality::bases::Bases;
 use crate::quality::report::{Bin, Scored};
 
@@ -66,14 +67,9 @@ fn read_bins(paths: &[PathBuf], contigs: &Path) -> Result<Layout> {
     Ok(held)
 }
 
-pub fn run_score(args: &ScoreArgs) -> Result<()> {
-    let paths = args.genomes.discover()?;
-    let directory = tempfile::tempdir()?;
-    let contigs = directory.path().join("binned.fna");
-    let held = read_bins(&paths, &contigs)?;
-
+fn annotator(args: &ScoreArgs, contigs: &Path) -> Result<Annotator> {
     let data = args.data.locate()?;
-    let annotator = Annotator {
+    Ok(Annotator {
         assembly: contigs.to_string_lossy().into_owned(),
         fragment_span: crate::markers::fragments::DEFAULT_SPAN,
         cache: None,
@@ -82,22 +78,16 @@ pub fn run_score(args: &ScoreArgs) -> Result<()> {
         panel: args.auxiliary.prepare(data.as_ref())?,
         checkm_tree: checkm_lineage(data.as_ref()),
         viruses: None,
-    };
-    let mut scorer = annotator
-        .annotate(0..usize::MAX)?
-        .select(&held.names)?
-        .with_lengths(held.lengths.clone());
-    scorer.count_sparse_as_presence();
-    let members = held.bins.values().map(Vec::as_slice).collect::<Vec<_>>();
-    let bars = crate::quality::Bars {
-        completeness: crate::refine::rung::DEFAULT_COMPLETENESS,
-        contamination: crate::refine::rung::DEFAULT_CONTAMINATION,
-    };
-    scorer.learn_checkm(members.iter().copied(), bars);
-    scorer.learn_multicopy(members.iter().copied());
-    let strain = annotator.strain_heterogeneity(&scorer, &members, &held.names)?;
-    let lineages = annotator.checkm_lineages(&members, &held.names)?;
+    })
+}
 
+fn write_tables(
+    args: &ScoreArgs,
+    held: &Layout,
+    scorer: &ContigMarkers,
+    strain: Vec<Option<f64>>,
+    lineages: Vec<Option<Lineage>>,
+) -> Result<()> {
     if let Some(path) = &args.marker.path {
         let placed = held
             .bins
@@ -119,13 +109,39 @@ pub fn run_score(args: &ScoreArgs) -> Result<()> {
         })
         .collect::<Vec<_>>();
     Scored {
-        markers: &scorer,
+        markers: scorer,
         names: &held.names,
         lengths: &held.lengths,
         bases: &held.bases,
     }
     .write(&bins, Path::new(&args.output_file))?;
     info!("Quality tables: {}", args.output_file);
+    Ok(())
+}
+
+pub fn run_score(args: &ScoreArgs) -> Result<()> {
+    let paths = args.genomes.discover()?;
+    let directory = tempfile::tempdir()?;
+    let contigs = directory.path().join("binned.fna");
+    let held = read_bins(&paths, &contigs)?;
+
+    let annotator = annotator(args, &contigs)?;
+    let mut scorer = annotator
+        .annotate(0..usize::MAX)?
+        .select(&held.names)?
+        .with_lengths(held.lengths.clone());
+    scorer.count_sparse_as_presence();
+    let members = held.bins.values().map(Vec::as_slice).collect::<Vec<_>>();
+    let bars = crate::quality::Bars {
+        completeness: crate::refine::rung::DEFAULT_COMPLETENESS,
+        contamination: crate::refine::rung::DEFAULT_CONTAMINATION,
+    };
+    scorer.learn_checkm(members.iter().copied(), bars);
+    scorer.learn_multicopy(members.iter().copied());
+    let strain = annotator.strain_heterogeneity(&scorer, &members, &held.names)?;
+    let lineages = annotator.checkm_lineages(&members, &held.names)?;
+
+    write_tables(args, &held, &scorer, strain, lineages)?;
 
     let output = Path::new(&args.output_file);
     crate::timing::report(

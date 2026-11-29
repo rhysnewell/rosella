@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use log::info;
 use noodles_bam as bam;
 use noodles_sam::alignment::record::{
@@ -191,6 +191,13 @@ fn pair_rows(directory: &Path, sample: &str, kind: &str) -> Result<Vec<[u32; 3]>
     zstd::Decoder::new(File::open(&path)?)?
         .read_to_end(&mut bytes)
         .with_context(|| format!("reading {}", path.display()))?;
+    let record = 3 * size_of::<u32>();
+    if !bytes.len().is_multiple_of(record) {
+        bail!(
+            "{} ends part way through a record of {record} bytes",
+            path.display()
+        );
+    }
     let words = bytes
         .as_chunks::<4>()
         .0

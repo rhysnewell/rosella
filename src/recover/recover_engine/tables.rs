@@ -1,7 +1,7 @@
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use log::warn;
 
 use super::RecoverEngine;
@@ -75,16 +75,15 @@ impl RecoverEngine {
             lengths: &self.tables.coverage.contig_lengths,
             bases: &written.bases,
         };
-        if let Err(error) = scored.write(&bins, &directory.join(crate::defaults::QUALITY_FILE)) {
-            warn!("Quality tables: {error}");
-        }
-        if let Err(error) = crate::recover::abundance::write(
+        scored
+            .write(&bins, &directory.join(crate::defaults::QUALITY_FILE))
+            .context("writing the quality tables")?;
+        crate::recover::abundance::write(
             labelled,
             &self.tables.coverage,
             &directory.join(crate::recover::abundance::ABUNDANCE_FILE),
-        ) {
-            warn!("Abundance table: {error}");
-        }
+        )
+        .context("writing the abundance table")?;
         if let Some(path) = &self.reports.marker.path {
             let mut placed = written
                 .labels

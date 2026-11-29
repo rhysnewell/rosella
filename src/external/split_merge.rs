@@ -64,7 +64,10 @@ pub fn merge(paths: &[&Path], out: &Path, threads: usize, secondaries: usize) ->
         for (part, piece) in pieces.iter_mut().enumerate() {
             let held = piece.take(&header, name.as_deref())?;
             if held.is_empty() {
-                bail!("the index parts' reads fell out of step");
+                bail!(
+                    "index part {part} lacks read {}, so the parts fell out of step",
+                    lossy(name.as_deref())
+                );
             }
             group.extend(held.into_iter().map(|record| (part, record)));
         }
@@ -142,5 +145,14 @@ fn score(record: &RecordBuf) -> Result<i64> {
         .data()
         .get(&Tag::ALIGNMENT_SCORE)
         .and_then(Value::as_int)
-        .context("an alignment carries no AS score to rank a read's hits by")
+        .with_context(|| {
+            format!(
+                "read {} carries no AS score to rank its hits by",
+                lossy(named(record))
+            )
+        })
+}
+
+fn lossy(name: Option<&[u8]>) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(name.unwrap_or_default())
 }
