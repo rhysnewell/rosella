@@ -24,7 +24,7 @@ struct PoolSearch<N, P> {
 
 impl<N, P> PoolSearch<N, P>
 where
-    N: Fn(&HashSet<usize>, usize, PoolView) -> Result<(KnnGraph, Vec<usize>)> + Sync,
+    N: Fn(&HashSet<usize>, usize, PoolView) -> (KnnGraph, Vec<usize>) + Sync,
     P: Fn(&KnnGraph, &[usize], RoundParams) -> Result<Vec<Partitioning>> + Sync,
 {
     fn new(neighbours: N, partition: P) -> Self {
@@ -37,7 +37,7 @@ where
 
 impl<N, P> PoolSearcher for PoolSearch<N, P>
 where
-    N: Fn(&HashSet<usize>, usize, PoolView) -> Result<(KnnGraph, Vec<usize>)> + Sync,
+    N: Fn(&HashSet<usize>, usize, PoolView) -> (KnnGraph, Vec<usize>) + Sync,
     P: Fn(&KnnGraph, &[usize], RoundParams) -> Result<Vec<Partitioning>> + Sync,
 {
     fn neighbours(
@@ -45,7 +45,7 @@ where
         pool: &HashSet<usize>,
         n_neighbours: usize,
         view: PoolView,
-    ) -> Result<(KnnGraph, Vec<usize>)> {
+    ) -> (KnnGraph, Vec<usize>) {
         (self.neighbours)(pool, n_neighbours, view)
     }
 
@@ -146,7 +146,7 @@ fn a_round_that_promotes_nothing_changes_nothing() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, pool, _| {
                 let mut pool = pool.to_vec();
                 pool.sort_unstable();
@@ -156,7 +156,8 @@ fn a_round_that_promotes_nothing_changes_nothing() {
                 ))
             },
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(ledger.claims.promoted, 0);
     assert_eq!(ledger.refused.small, 5);
@@ -186,10 +187,11 @@ fn a_dissolved_bin_the_pool_does_not_claim_comes_back() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, _, _| Ok(result(vec![vec![10, 11, 12, 13, 14, 15]], Vec::new())),
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(ledger.claims.promoted, 1);
     assert_eq!(map[&1], vec![6, 7], "an unclaimed bin is restored");
@@ -223,10 +225,11 @@ fn a_cluster_drawing_from_two_bins_leaves_neither_holding_it() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, _, _| Ok(result(vec![vec![6, 7, 10, 11, 14, 15]], Vec::new())),
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(
         map[&0],
@@ -268,10 +271,11 @@ fn a_dissolved_clean_bin_no_cluster_claims_comes_back_whole() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, _, _| Ok(result(vec![vec![10, 11, 12, 13, 14, 15]], Vec::new())),
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(ledger.handed.clean, 1, "{ledger}");
     assert_eq!(ledger.pool.contigs, 16);
@@ -298,10 +302,11 @@ fn the_ladder_takes_clusters_the_fixed_floor_refuses() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, _, _| Ok(result(clusters.clone(), Vec::new())),
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(
         ledger.claims.promoted, 2,
@@ -333,7 +338,7 @@ fn ranked_selection_gives_a_contig_to_one_proposal_only() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, _, round| {
                 Ok(match round.n_neighbours {
                     100 => result(vec![(0..12).collect()], Vec::new()),
@@ -341,7 +346,8 @@ fn ranked_selection_gives_a_contig_to_one_proposal_only() {
                 })
             },
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(ledger.search.rounds, 2 * POOL_VIEWS.len());
     assert_eq!(ledger.search.proposed, 3);
@@ -378,7 +384,7 @@ fn ranked_selection_keeps_proposals_that_do_not_overlap() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, _, round| {
                 Ok(match round.n_neighbours {
                     100 => result(vec![(0..8).collect()], Vec::new()),
@@ -386,7 +392,8 @@ fn ranked_selection_keeps_proposals_that_do_not_overlap() {
                 })
             },
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(ledger.claims.promoted, 2);
     assert_eq!(ledger.placed.adopted.contigs, 16);
@@ -417,10 +424,11 @@ fn every_labelling_handed_back_is_a_candidate() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, _, _| Ok(rungs(vec![vec![(0..4).collect()], vec![(4..10).collect()]])),
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(ledger.search.proposed, 2, "{ledger}");
     assert_eq!(
@@ -473,7 +481,7 @@ fn a_second_pass_searches_what_the_first_claimed_away() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, pool, _| {
                 let mut pool = pool.to_vec();
                 pool.sort_unstable();
@@ -484,7 +492,8 @@ fn a_second_pass_searches_what_the_first_claimed_away() {
                 ))
             },
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(ledger.claims.promoted, 3, "{ledger}");
     let mut handed = seen.into_inner().unwrap();
@@ -518,7 +527,7 @@ fn the_passes_stop_once_a_pass_finds_worse_bins() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, pool, _| {
                 let mut pool = pool.to_vec();
                 pool.sort_unstable();
@@ -531,7 +540,8 @@ fn the_passes_stop_once_a_pass_finds_worse_bins() {
                 ))
             },
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(
         ledger.search.passes, 2,
@@ -576,10 +586,11 @@ fn a_bin_already_over_the_bars_never_reaches_the_pool() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, _, _| Ok(result(vec![vec![0, 1, 2, 3]], Vec::new())),
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(ledger.handed.held_back, 1, "{ledger}");
     assert_eq!(map[&0], whole, "the bin over the bars was never dissolved");
@@ -609,11 +620,12 @@ fn a_run_at_weight_zero_searches_one_view() {
         &PoolSearch::new(
             |pool, _, view| {
                 views.lock().unwrap().push(view);
-                Ok(empty_knn(pool))
+                empty_knn(pool)
             },
             |_, _, _| Ok(result(vec![(0..12).collect()], Vec::new())),
         ),
-    );
+    )
+    .unwrap();
 
     assert_eq!(views.into_inner().unwrap(), vec![PoolView::Combined]);
 }
@@ -682,10 +694,11 @@ fn a_loose_rung_waits_for_the_pass_that_wanted_its_contigs() {
         &mut map,
         &mut unbinned,
         &PoolSearch::new(
-            |pool, _, _| Ok(empty_knn(pool)),
+            |pool, _, _| empty_knn(pool),
             |_, order, _| Ok(result(queue_pass(&call, order), Vec::new())),
         ),
-    );
+    )
+    .unwrap();
 
     let bins = map.into_values().collect::<Vec<_>>();
     assert!(

@@ -450,9 +450,43 @@ fn a_bam_whose_read_is_split_apart_is_refused() {
         panic!("a read whose hits are apart was read");
     };
     assert!(
-        format!("{error:#}").contains("not next to each other"),
+        format!("{error:#}").contains("read a: its alignments are not next to each other"),
         "{error:#}"
     );
+}
+
+#[test]
+fn a_depth_directory_lays_its_samples_side_by_side_in_name_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let contigs = Contigs {
+        names: vec!["c0".to_string(), "c1".to_string()],
+        lengths: vec![1500, 3000],
+    };
+    contigs.keep(directory.path()).unwrap();
+    for (name, means, variances) in [
+        ("s3", [5.0, 6.0], [0.5, 0.6]),
+        ("s1", [1.0, 2.0], [0.1, 0.2]),
+        ("s2", [3.0, 4.0], [0.3, 0.4]),
+    ] {
+        let depth = depth_file::Depth {
+            means: means.to_vec(),
+            variances: variances.to_vec(),
+            reads: vec![0, 0],
+        };
+        depth_file::write(&depth_file::path(directory.path(), name), &depth, &[]).unwrap();
+    }
+
+    let table = depth_file::kept(directory.path()).unwrap();
+
+    assert_eq!(table.sample_names, ["s1", "s2", "s3"]);
+    assert_eq!(
+        table.table,
+        ndarray::array![
+            [1.0, 0.1, 3.0, 0.3, 5.0, 0.5],
+            [2.0, 0.2, 4.0, 0.4, 6.0, 0.6]
+        ]
+    );
+    assert_eq!(table.average_depths, [3.0, 4.0]);
 }
 
 #[test]

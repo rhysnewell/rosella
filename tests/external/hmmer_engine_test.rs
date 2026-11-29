@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use rosella::external::hmmer_engine::{align, search_held};
+use rosella::external::hmmer_engine::{align, each_protein, search_held};
 
 const FLOOR: f64 = 6.66;
 
@@ -63,4 +63,23 @@ fn the_held_alignment_writes_what_hmmalign_writes() {
     let proteins = fasta.lines().skip(1).step_by(2).collect::<Vec<_>>();
     let expected = std::fs::read_to_string("tests/data/hmmer/era.a2m").unwrap();
     assert_eq!(align(&profile("era"), &proteins).unwrap(), expected);
+}
+
+#[test]
+fn a_protein_file_cut_after_a_header_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let proteins = folder.path().join("proteins.faa");
+    std::fs::write(&proteins, ">0\nMKV\n>1\n").unwrap();
+    let mut seen = Vec::new();
+
+    let read = each_protein(&proteins, |id, protein| {
+        seen.push((id, protein.to_string()));
+        Ok(())
+    });
+
+    assert!(
+        format!("{:#}", read.unwrap_err()).contains("ends after the header >1"),
+        "a cut-off file read as whole"
+    );
+    assert_eq!(seen, [(0, "MKV".to_string())]);
 }

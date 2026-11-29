@@ -119,7 +119,7 @@ fn a_bounded_pair_is_exact_or_past_its_bound() {
 // The device keeps every query's exact neighbours, so it has to agree with a search of every pair.
 #[test]
 fn the_device_finds_the_neighbours_every_pair_gives() {
-    let Some(_gpu) = rosella::learned::gemm::gpu(true) else {
+    let Some(_gpu) = rosella::learned::gemm::gpu(true).unwrap() else {
         return;
     };
     let queries = (0..ROWS).collect::<Vec<_>>();

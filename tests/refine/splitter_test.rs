@@ -148,7 +148,9 @@ fn a_closed_contig_comes_out_of_the_bin_that_absorbed_it() {
     let bins = BTreeMap::from([(0usize, (0..=TIGHT).collect::<Vec<_>>())]);
     let assembly = Graph::zero((lengths.len(), lengths.len()));
     let quality = scorer::FamilyScorer::new(vec![None; lengths.len()]);
-    let refined = Refiner::new(features, settings(), bins, Vec::new(), &assembly, &quality).run();
+    let refined = Refiner::new(features, settings(), bins, Vec::new(), &assembly, &quality)
+        .run()
+        .unwrap();
 
     assert!(refined.splits >= 1);
     assert!(
@@ -181,8 +183,9 @@ fn a_peel_is_refused_when_it_cuts_a_genome_off_its_markers() {
         let absorbed = (0..=TIGHT).collect::<Vec<_>>();
         let bins = BTreeMap::from([(0usize, absorbed.clone())]);
         let assembly = Graph::zero((lengths.len(), lengths.len()));
-        let refined =
-            Refiner::new(features, settings(), bins, Vec::new(), &assembly, &quality).run();
+        let refined = Refiner::new(features, settings(), bins, Vec::new(), &assembly, &quality)
+            .run()
+            .unwrap();
 
         assert_eq!(
             refined.bins.values().any(|bin| bin == &vec![STRAY]),

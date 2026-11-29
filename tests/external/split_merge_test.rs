@@ -28,7 +28,7 @@ fn part(path: &Path, header: &sam::Header, score: Option<i32>) {
         .into_iter()
         .collect();
     let record = RecordBuf::builder()
-        .set_name("read")
+        .set_name("r7")
         .set_flags(Flags::empty())
         .set_data(data)
         .set_reference_sequence_id(0)
@@ -54,5 +54,8 @@ fn a_hit_with_no_alignment_score_fails_the_merge() {
 
     let merged = merge(&[&scored, &bare], &home.path().join("merged.bam"), 1, 0);
 
-    assert!(merged.unwrap_err().to_string().contains("no AS score"));
+    assert_eq!(
+        merged.unwrap_err().to_string(),
+        "read r7 carries no AS score to rank its hits by"
+    );
 }

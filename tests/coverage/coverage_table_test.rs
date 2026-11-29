@@ -146,3 +146,24 @@ fn a_sample_already_in_the_table_is_not_merged_in_twice() {
 
     assert!(held.merge(read().unwrap()).is_err());
 }
+
+#[test]
+fn a_length_or_depth_that_is_not_a_number_is_refused_naming_the_contig() {
+    for (row, field) in [
+        ("c1\t-5\t1.0\t1.0\t0.5", "-5"),
+        ("c1\t1500.5\t1.0\t1.0\t0.5", "1500.5"),
+        ("c1\t1500\t1.0\tnan\t0.5", "nan"),
+        ("c1\t1500\t1.0\t1.0\tinf", "inf"),
+    ] {
+        let file = write(&format!(
+            "contigName\tcontigLen\ttotalAvgDepth\ts1.bam\ts1.bam-var\n{row}\n"
+        ));
+        let Err(error) = CoverageTable::from_any_file(file.path()) else {
+            panic!("{row} was read as a coverage row");
+        };
+        assert!(
+            format!("{error:#}").contains(&format!("contig c1 has `{field}`")),
+            "{error:#}"
+        );
+    }
+}

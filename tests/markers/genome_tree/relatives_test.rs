@@ -1,3 +1,4 @@
+use rosella::markers::checkm::Panel;
 use rosella::markers::genome_tree::Relatives;
 
 const MODELS: &str = "model\tsearched\tsequence\tdomain
@@ -15,7 +16,7 @@ PF00583\tCL0257\t
 
 #[test]
 fn a_chosen_model_brings_only_its_own_clan() {
-    let relatives = Relatives::parse(MODELS, CLANS);
+    let relatives = Relatives::of(&Panel::of_models(MODELS, CLANS));
     let chosen = ["PF00376.18".to_string(), "TIGR00001".to_string()];
     let widened = relatives.widened(chosen.iter());
     assert_eq!(

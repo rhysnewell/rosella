@@ -42,6 +42,7 @@ const HEAVY_MB: usize = 256;
 // Mapped directly, since the allocator may hold a freed block and the next stage would see it.
 fn touch_and_release(megabytes: usize) {
     let bytes = megabytes << 20;
+    // SAFETY: the mapping is private and anonymous, and only this block touches it.
     unsafe {
         let at = libc::mmap(
             std::ptr::null_mut(),
